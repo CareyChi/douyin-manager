@@ -1,13 +1,14 @@
 <script setup>
 import { onBeforeUnmount, ref } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { Download } from '@lucide/vue';
 import AnimatedNumber from './AnimatedNumber.vue';
 import LoadingPlaceholder from './LoadingPlaceholder.vue';
 import StateView from './StateView.vue';
 import UiButton from './UiButton.vue';
+import { pickSync } from './syncPicker.js';
 import { api } from '../api.js';
-import { accounts, attempt, connectAccount, loadAccounts, page, selection, startJob } from '../stores.js';
+import { accounts, attempt, connectAccount, loadAccounts, page, selection } from '../stores.js';
 
 const props = defineProps({
   title: { type: String, required: true },
@@ -36,6 +37,7 @@ const props = defineProps({
 const emit = defineEmits(['retry']);
 
 const router = useRouter();
+const route = useRoute();
 const exporting = ref(false);
 
 const entry = {
@@ -71,7 +73,7 @@ async function exportCsv() {
   exporting.value = false;
 }
 
-const sync = () => attempt(() => startJob('sync'), '开始同步');
+const sync = () => pickSync(route.path);
 
 // 账号都没读到时，页面自己的重试无从下手，先重读账号
 async function retry() {

@@ -6,8 +6,9 @@ import AnimatedNumber from './AnimatedNumber.vue';
 import JobControls from './JobControls.vue';
 import JobItems from './JobItems.vue';
 import ProgressBar from './ProgressBar.vue';
+import SyncProgress from './SyncProgress.vue';
 import { JOB_LABELS, JOB_STATUS, formatDuration } from '../format.js';
-import { ACTIVE, formatTime } from './jobUtils.js';
+import { ACTIVE, formatTime, syncProgress } from './jobUtils.js';
 import { useJobResults } from './jobResults.js';
 
 const props = defineProps({
@@ -25,6 +26,7 @@ const { items, error, reload } = useJobResults(
 );
 
 const active = computed(() => ACTIVE.includes(props.job.status));
+const progress = computed(() => syncProgress(props.job));
 const label = computed(() => JOB_LABELS[props.job.type] ?? props.job.type);
 const handled = computed(() => props.job.done + props.job.failed);
 const spent = computed(() => (props.job.finished_at ? formatDuration(props.job.finished_at - props.job.created_at) : ''));
@@ -48,7 +50,8 @@ const spent = computed(() => (props.job.finished_at ? formatDuration(props.job.f
       <ChevronDown :size="18" class="arrow" aria-hidden="true" />
     </button>
     <p v-if="job.status === 'failed' && !job.total && job.message" class="message">{{ job.message }}</p>
-    <ProgressBar v-if="active" class="progress" :value="handled" :max="job.total" :paused="job.status !== 'running'" :label="label" />
+    <SyncProgress v-if="active && progress && (job.type === 'sync' || !job.total)" class="progress lists" :progress="progress" :paused="job.status !== 'running'" />
+    <ProgressBar v-else-if="active" class="progress" :value="handled" :max="job.total" :paused="job.status !== 'running'" :label="label" />
     <JobControls class="actions" :job="job" :now="now" />
     <div v-if="open" class="detail rise">
       <JobItems :job="job" :items="items" :error="error" @retry-load="reload" @selectable="$emit('selectable', $event)" />

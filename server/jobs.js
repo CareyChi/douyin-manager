@@ -8,14 +8,14 @@ const localDay = () => new Date().toLocaleDateString('sv-SE');
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const options = {
   writeMinSeconds:3, writeMaxSeconds:8, writeBatchSize:0, writeBatchRestSeconds:0, writeDailyLimit:0,
-  readPageMinSeconds:6.5, readPageMaxSeconds:9.5, readDetailMinSeconds:1.2, readDetailMaxSeconds:2,
+  readPageMinSeconds:4, readPageMaxSeconds:6, readDetailMinSeconds:1.2, readDetailMaxSeconds:2,
   readRestEvery:500, readRestSeconds:900,
 };
 const publicCols='id,account_id,type,params,status,total,done,failed,created_at,finished_at,message,resume_at,'+
-  "(SELECT COUNT(*) FROM job_items i WHERE i.job_id=jobs.id AND i.status='failed' AND COALESCE(i.message,'') NOT LIKE '执行结果未知%') AS retryable";
+  "(SELECT COUNT(*) FROM job_items i WHERE i.job_id=jobs.id AND i.status='failed' AND COALESCE(i.message,'') NOT LIKE '执行结果未知%') AS retryable,json_extract(state,'$.progress') AS progress";
 const publicItemCols='job_id,target_id,snapshot,status,message,done_at';
 const publicItem=r=>({...r,snapshot:JSON.parse(r.snapshot),...(r.status==='failed'?{retryable:!r.message?.startsWith('执行结果未知')}:{})});
-const publicJob=r=>r&&({...r,params:JSON.parse(r.params)});
+const publicJob=r=>r&&({...r,params:JSON.parse(r.params),progress:JSON.parse(r.progress??'null')});
 function idOf(value) {
   if (typeof value === 'string' && value.trim() && value.length <= 1024) return value;
   if (Number.isSafeInteger(value) && value >= 0) return String(value);
@@ -278,6 +278,8 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
     }
     const ctx={db,account:j.account_id,jobId:j.id,params:j.params,demo,dataDir,signal,emit,checkpoint,wait,pace,waitWrite,reserveWrite,releaseWrite,markSent,
       get state(){return state;},
+      // 单个条目内部的进度（如同步某个列表读到第几条），随任务推送并保存；提交结果之后也会调用，不检查中断。
+      progress(key,value){const all=JSON.parse(sql("SELECT json_extract(state,'$.progress') AS v FROM jobs WHERE id=?").get(j.id)?.v??'{}');setState(j.id,'progress',{...all,[key]:value});event(j.id);},
       saveState(next){checkpoint();setState(j.id,'handler',next);state=next;},
       saveSnapshot(snapshot){checkpoint();if(!target) throw Error('没有正在执行的目标'); sql('UPDATE job_items SET snapshot=? WHERE job_id=? AND target_id=?').run(JSON.stringify(snapshot),j.id,target);},
       session:async()=>{checkpoint();const s=await(session??=Promise.resolve(getSession(j.account_id)));checkpoint();return s;},

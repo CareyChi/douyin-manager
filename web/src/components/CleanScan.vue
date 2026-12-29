@@ -10,7 +10,7 @@ import { shortReason } from './cleanState.js';
 import { accounts, connectAccount, confirm, jobAction, openUser } from '../stores.js';
 import { formatDuration, formatNumber } from '../format.js';
 
-import { isJobConnected } from './jobUtils.js';
+import { isJobConnected, syncProgress } from './jobUtils.js';
 
 const props = defineProps({
   job: { type: Object, required: true },
@@ -27,6 +27,9 @@ const title = computed(() => {
   if (status === 'queued') return '排队中';
   return total ? '正在扫描' : '正在读取关注列表';
 });
+
+/** 扫描前先读取关注列表，此时还没有扫描对象 */
+const reading = computed(() => (props.job.total ? null : syncProgress(props.job)));
 
 const latest = computed(() => [...props.hits].reverse().slice(0, 6));
 
@@ -79,11 +82,12 @@ const resumeIn = computed(() => {
       <span class="unit">人命中</span>
     </p>
 
-    <ProgressBar :value="processed" :max="job.total || 1" :paused="job.status !== 'running'" label="扫描进度" />
+    <ProgressBar :value="reading ? reading.read : processed" :max="(reading ? reading.total : job.total) || 1" :paused="job.status !== 'running'" label="扫描进度" />
     <p class="progress aux">
       <span v-if="job.total">已查 {{ formatNumber(processed) }} / {{ formatNumber(job.total) }}</span>
+      <span v-else-if="reading">已读 {{ formatNumber(reading.read) }} / {{ formatNumber(reading.total) }}</span>
       <span v-if="unknown">未能判断 {{ formatNumber(unknown) }}</span>
-      <span>{{ remaining || resumeIn }}</span>
+      <span>{{ remaining || resumeIn || (reading?.left != null ? `剩余约 ${formatDuration(reading.left)}` : '') }}</span>
     </p>
     <p v-if="job.status === 'paused' && job.message && job.message !== '已暂停'" class="message" role="status">{{ job.message }}</p>
 

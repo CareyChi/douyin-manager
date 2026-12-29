@@ -152,7 +152,9 @@ export function registerClean(queue) {
     },
     async prepare(ctx,targets) {
       rules(ctx);
-      await syncFollowing(ctx);
+      // 24 小时内完整同步过就不再重读；执行取关前仍会逐个核对关系。
+      const last=ctx.db.raw.prepare("SELECT MAX(json_extract(extra,'$.list_checked_at')) AS at FROM user_rel WHERE account_id=? AND kind='following'").get(ctx.account).at;
+      if(!fresh(last,Math.floor(Date.now()/1000))) await syncFollowing(ctx);
       ctx.checkpoint();
       if (targets.length) return targets;
       return ctx.db.raw.prepare("SELECT sec_uid FROM user_rel WHERE account_id=? AND kind='following' ORDER BY pos,sec_uid").all(ctx.account).map(r=>r.sec_uid);

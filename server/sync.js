@@ -7,6 +7,8 @@ import { createHash } from 'node:crypto';
 import { getSelf, listFollowing, listFollowers, listWorks, listLikes, listCollects, listFolders, listFolderItems, listWatchLater } from './douyin.js';
 
 const lists = {following:listFollowing, follower:listFollowers, work:listWorks, like:listLikes, collect:listCollects, watchlater:listWatchLater};
+// 实测点赞一页最多约 50 条；关注固定每页 20 条，要更多也只返回 20。
+const pageSize = kind => kind === 'like' ? 50 : 20;
 const people = kind => kind === 'following' || kind === 'follower';
 const preparedDbs = new WeakSet();
 function staging(db) {
@@ -62,26 +64,28 @@ function pageGuard() {
   };
 }
 const partKind=part=>part==='folders'||part.startsWith('folder:')?'collect':part;
-async function fetchPart(ctx,session,owner,part,fn,args,revision) {
+async function fetchPart(ctx,session,owner,part,fn,args,revision,onPage) {
   const {raw} = ctx.db;
   const seen=new Set(), validate=pageGuard();
-  let cursor='0';
+  let cursor='0', read=0;
   const write=raw.prepare('INSERT INTO sync_pages(job_id,part,cursor,next_cursor,records,owner,revision) VALUES (?,?,?,?,?,?,?)');
   function check(rows) {
     try{validate(rows);}catch(e){discardStaged(ctx);throw e;}
   }
   try{
     for(const saved of raw.prepare('SELECT cursor,next_cursor,records FROM sync_pages WHERE job_id=? AND part=? ORDER BY rowid').iterate(ctx.jobId,part)){
-      validate(JSON.parse(saved.records)); seen.add(saved.cursor); cursor=saved.next_cursor;
+      const rows=JSON.parse(saved.records);
+      validate(rows); read+=rows.length; seen.add(saved.cursor); cursor=saved.next_cursor;
     }
   }catch(e){discardStaged(ctx);throw e;}
+  onPage?.(read);
   while (cursor!==null) {
     ctx.checkpoint();
     await ctx.pace('page');
     await verifyOwner(ctx,session,owner);
     let p;
     try {
-      p=await fn(session,{...args,cursor,count:20});
+      p=await fn(session,{...args,cursor,count:pageSize(part)});
     }catch(e){
       if(e?.kind==='login') discardStaged(ctx);
       throw e;
@@ -93,7 +97,8 @@ async function fetchPart(ctx,session,owner,part,fn,args,revision) {
     if(next!==null && (next===cursor || seen.has(next))) {discardStaged(ctx); throw Error('平台返回了重复游标，未更改本地列表');}
     check(p.items);
     write.run(ctx.jobId,part,cursor,next,JSON.stringify(p.items.map(compactRow)),owner,revision);
-    seen.add(cursor); cursor=next;
+    seen.add(cursor); cursor=next; read+=p.items.length;
+    onPage?.(read);
     // 演示会话的请求可以同步完成，主动让出事件循环以响应暂停。
     await new Promise(r=>setImmediate(r));
   }
@@ -142,7 +147,8 @@ function mergeFolders(ctx) {
   }
   for(const old of db.folders.list(account)) if(!ids.has(old.id)) db.folders.remove(account,old.id);
 }
-async function synchronize(ctx,kinds) {
+// all 是本任务要同步的全部列表，开始时就给出各自的总量。
+async function synchronize(ctx,kinds,all=kinds) {
   const {db,account}=ctx;
   staging(db);
   const current=db.accounts.get(account), owner=current?.sec_uid;
@@ -155,8 +161,20 @@ async function synchronize(ctx,kinds) {
   let source;
   try{source=await ctx.session();}catch(e){if(e?.kind==='login') discardStaged(ctx);throw e;}
   const self=await verifyOwner(ctx,source,owner);
+  // 抖音给出的总量；收藏与稍后再看没有总量，只显示已读条数。
+  const total=kind=>self.counts?.[kind]??null;
+  db.accounts.put({...db.accounts.get(account),counts:self.counts});
+  ctx.emit('account',{id:account,counts:self.counts});
+  const known=db.jobs.get(ctx.jobId)?.state?.progress??{};
+  for(const kind of all) if(!known[kind]) ctx.progress(kind,{read:0,total:total(kind),size:pageSize(kind)});
+  const clock=()=>Math.floor(Date.now()/1000);
   for(const kind of kinds){
-    await fetchPart(ctx,source,owner,kind,lists[kind],{uid:self.uid,sec_uid:owner},revisions.get(kind));
+    // from、at 是本次开始时的条数与时间，用来估算剩余时间。
+    let start;
+    await fetchPart(ctx,source,owner,kind,lists[kind],{uid:self.uid,sec_uid:owner},revisions.get(kind),read=>{
+      start??={from:read,at:clock()};
+      ctx.progress(kind,{read,total:total(kind),size:pageSize(kind),...start,last:clock()});
+    });
     if(kind==='collect'){
       await fetchPart(ctx,source,owner,'folders',listFolders,{},revisions.get(kind));
       const folderIds=new Set(Array.from(staged(ctx,'folders'),f=>f.id));
@@ -172,11 +190,12 @@ async function synchronize(ctx,kinds) {
     }
     if(kinds.includes('collect')) mergeFolders(ctx);
     const counts=db.counts(account);
-    db.accounts.put({...db.accounts.get(account),...finalSelf,counts,last_sync_at:Math.floor(Date.now()/1000)});
+    db.accounts.put({...db.accounts.get(account),...finalSelf,last_sync_at:Math.floor(Date.now()/1000)});
     db.raw.prepare('DELETE FROM sync_pages WHERE job_id=?').run(ctx.jobId);
     return counts;
   });
-  ctx.emit('account',{id:account,counts,last_sync_at:db.accounts.get(account).last_sync_at});
+  for(const kind of kinds) ctx.progress(kind,{read:counts[kind],total:total(kind),done:true});
+  ctx.emit('account',{id:account,counts:finalSelf.counts,last_sync_at:db.accounts.get(account).last_sync_at});
   return counts;
 }
 export const syncFollowing = ctx => synchronize(ctx,['following']);
@@ -293,7 +312,7 @@ async function backup(ctx,id) {
 }
 export function registerSync(queue) {
   queue.register('sync',{kind:'read',prepare(ctx,targets){return requested(ctx.params,targets).map(kind=>({target_id:kind,snapshot:{kinds:[kind]}}));},
-    async run(ctx,item){const {kinds}=item.snapshot;const counts=await synchronize(ctx,kinds);return {status:'done',snapshot:{kinds,counts}};}});
+    async run(ctx,item){const {kinds}=item.snapshot;const all=ctx.db.raw.prepare('SELECT target_id FROM job_items WHERE job_id=? ORDER BY rowid').all(ctx.jobId).map(r=>r.target_id);const counts=await synchronize(ctx,kinds,all);return {status:'done',snapshot:{kinds,counts}};}});
   queue.register('download',{kind:'read',prepare(ctx,targets){if(!targets.length) throw Error('请选择自己的作品');return targets;},async run(ctx,item){
     try{return await backup(ctx,item.target_id);}catch(e){
       // fs 错误可携带路径（含用户名、源/目标文件名），绝不把原异常写入任务或 SSE。

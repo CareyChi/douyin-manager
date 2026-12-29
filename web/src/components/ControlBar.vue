@@ -3,11 +3,12 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router';
 import { Plus, RefreshCw, Settings2, X } from '@lucide/vue';
 import AnimatedNumber from './AnimatedNumber.vue';
+import { pickSync } from './syncPicker.js';
 import JobChip from './JobChip.vue';
 import JobPanel from './JobPanel.vue';
 import UiButton from './UiButton.vue';
 import UiImage from './UiImage.vue';
-import { account, accounts, attempt, currentJob, finishedJob, isSyncing, page, panel, pickAll, pickingAll, selection, startJob, switchAccount, theme } from '../stores.js';
+import { account, accounts, attempt, currentJob, finishedJob, isSyncing, page, panel, pickAll, pickingAll, selection, switchAccount, theme } from '../stores.js';
 import { easeOut, tween } from '../motion.js';
 
 const NAV = [
@@ -178,7 +179,7 @@ function pick(id) {
 // ---- 同步 ----
 
 const syncing = computed(() => isSyncing(accounts.currentId));
-const sync = () => attempt(() => startJob('sync'), '开始同步');
+const sync = () => pickSync(route.path);
 
 // ---- 选择操作 ----
 
@@ -261,7 +262,7 @@ watch(
             </div>
           </Transition>
         </div>
-        <button type="button" class="icon" aria-label="同步" title="同步" :disabled="!account || syncing" @click="sync">
+        <button type="button" class="icon" aria-label="同步" title="同步" :disabled="!account" @click="sync">
           <RefreshCw :size="18" :class="{ spin: syncing }" aria-hidden="true" />
         </button>
         <JobChip />

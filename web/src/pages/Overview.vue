@@ -13,8 +13,10 @@ import UiImage from '../components/UiImage.vue';
 import { accountName, autoConnecting, flow, MODE_LABELS, reconnect } from '../components/connectFlow.js';
 import { removeAccount } from '../components/removeAccount.js';
 import { api } from '../api.js';
-import { account, accounts, attempt, isSyncing, jobAction, jobList, jobs, loadAccounts, startJob } from '../stores.js';
-import { formatAgo, JOB_LABELS, JOB_STATUS } from '../format.js';
+import { account, accounts, isSyncing, jobAction, jobList, jobs, loadAccounts } from '../stores.js';
+import { syncProgress } from '../components/jobUtils.js';
+import { pickSync } from '../components/syncPicker.js';
+import { formatAgo, formatDuration, formatNumber, JOB_LABELS, JOB_STATUS } from '../format.js';
 
 const HEALTH = [
   { key: 'normal', label: '正常', tone: 'solid' },
@@ -93,10 +95,20 @@ const openHealth = (key) => router.push({ path: '/following', query: { health: k
 
 // ---- 同步与连接 ----
 
-const syncJob = computed(() =>
-  jobList.value.find((j) => j.type === 'sync' && j.account_id === accounts.currentId && ['running', 'queued', 'paused'].includes(j.status)),
-);
-const sync = () => attempt(() => startJob('sync'), '开始同步');
+const syncJob = computed(() => {
+  const mine = jobList.value.filter((j) => j.type === 'sync' && j.account_id === accounts.currentId);
+  return ['running', 'paused', 'queued'].map((status) => mine.find((j) => j.status === status)).find(Boolean);
+});
+const sync = () => pickSync();
+const progress = computed(() => syncProgress(syncJob.value));
+/** 每项的本地条数与抖音总量；正在同步和本次刚同步完的用实时条数 */
+const tally = computed(() => Object.fromEntries([...LEFT, ...RIGHT].map(({ key }) => {
+  const row = progress.value?.rows.find((r) => r.kind === key);
+  const live = row && (row.active || row.done);
+  const value = live ? row.read : data.value?.counts[key] ?? 0;
+  const total = account.value?.counts?.[key];
+  return [key, { value, active: Boolean(row?.active), total: total != null && total !== value && !row?.done ? total : null }];
+})));
 
 const recent = computed(() => jobList.value.filter((j) => j.account_id === accounts.currentId).slice(0, 6));
 const folders = computed(() => data.value?.folders ?? []);
@@ -117,12 +129,16 @@ const folders = computed(() => data.value?.folders ?? []);
       <template v-if="account && !first && !unfinished">
         <span v-if="!syncJob" class="aux">{{ account.last_sync_at ? `${formatAgo(account.last_sync_at)}同步` : '从未同步' }}</span>
         <div v-else class="progress">
-          <span class="aux">{{ syncJob.status === 'paused' ? '同步已暂停' : '同步中' }} {{ syncJob.done }} / {{ syncJob.total }}</span>
-          <ProgressBar :value="syncJob.done + syncJob.failed" :max="syncJob.total || 1" :paused="syncJob.status === 'paused'" label="同步进度" />
+          <span class="aux">
+            {{ syncJob.status === 'paused' ? '同步已暂停' : syncJob.status === 'queued' ? '等待同步' : '同步中' }}
+            <template v-if="progress?.active"> · {{ progress.active.label }} {{ formatNumber(progress.active.read) }}<template v-if="progress.active.total != null"> / {{ formatNumber(progress.active.total) }}</template></template>
+            <template v-if="progress?.left != null"> · 剩余约 {{ formatDuration(progress.left) }}</template>
+          </span>
+          <ProgressBar :value="progress?.total ? progress.read : syncJob.done + syncJob.failed" :max="progress?.total || syncJob.total || 1" :paused="syncJob.status === 'paused'" label="同步进度" />
         </div>
         <UiButton v-if="!account.connected" :icon="Link2" :loading="autoConnecting.has(account.id)" @click="reconnect(account)">{{ syncJob?.status === 'paused' ? '重新连接' : '连接' }}</UiButton>
         <UiButton v-if="syncJob?.status === 'paused'" variant="solid" :icon="Play" :disabled="!account.connected" @click="account.connected && jobAction.resume(syncJob.id)">继续</UiButton>
-        <UiButton v-else variant="solid" :icon="RefreshCw" :loading="isSyncing(account.id) || !!syncJob" @click="sync">同步</UiButton>
+        <UiButton v-else variant="solid" :icon="RefreshCw" :loading="isSyncing(account.id)" @click="sync">同步</UiButton>
       </template>
     </template>
 
@@ -143,7 +159,9 @@ const folders = computed(() => data.value?.folders ?? []);
       <section class="board">
         <nav class="counts" aria-label="内容数量">
           <RouterLink v-for="c in LEFT" :key="c.key" :to="c.to">
-            <AnimatedNumber class="num" :value="data.counts[c.key] ?? 0" />
+            <AnimatedNumber class="num" :value="tally[c.key].value" />
+            <span v-if="tally[c.key].total != null" class="total" :title="`抖音上共 ${formatNumber(tally[c.key].total)}`">/ {{ formatNumber(tally[c.key].total) }}</span>
+            <ProgressBar v-if="tally[c.key].active" class="meter" :value="tally[c.key].value" :max="tally[c.key].total || 1" :paused="syncJob?.status !== 'running'" :label="`${c.label}同步进度`" />
             <span class="label">{{ c.label }}</span>
           </RouterLink>
         </nav>
@@ -161,7 +179,9 @@ const folders = computed(() => data.value?.folders ?? []);
 
         <nav class="counts end" aria-label="关系数量">
           <RouterLink v-for="c in RIGHT" :key="c.key" :to="c.to">
-            <AnimatedNumber class="num" :value="data.counts[c.key] ?? 0" />
+            <AnimatedNumber class="num" :value="tally[c.key].value" />
+            <span v-if="tally[c.key].total != null" class="total" :title="`抖音上共 ${formatNumber(tally[c.key].total)}`">/ {{ formatNumber(tally[c.key].total) }}</span>
+            <ProgressBar v-if="tally[c.key].active" class="meter" :value="tally[c.key].value" :max="tally[c.key].total || 1" :paused="syncJob?.status !== 'running'" :label="`${c.label}同步进度`" />
             <span class="label">{{ c.label }}</span>
           </RouterLink>
         </nav>
@@ -220,7 +240,7 @@ const folders = computed(() => data.value?.folders ?? []);
 .progress {
   display: grid;
   gap: var(--s1);
-  width: 160px;
+  min-width: 240px;
 }
 
 .welcome {
@@ -271,6 +291,18 @@ const folders = computed(() => data.value?.folders ?? []);
   display: grid;
   border-radius: var(--r-control);
   text-decoration: none;
+}
+.total {
+  color: var(--text-2);
+  font-size: var(--fs-aux);
+  font-variant-numeric: tabular-nums;
+}
+.meter {
+  width: 96px;
+  margin: var(--s1) 0;
+}
+.end .meter {
+  justify-self: end;
 }
 .num {
   font-size: 32px;

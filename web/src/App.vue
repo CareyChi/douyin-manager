@@ -6,6 +6,8 @@ import ConfirmDialog from './components/ConfirmDialog.vue';
 import ControlBar from './components/ControlBar.vue';
 import DetailHost from './components/DetailHost.vue';
 import { autoConnect } from './components/connectFlow.js';
+import SyncDialog from './components/SyncDialog.vue';
+import { syncPicker } from './components/syncPicker.js';
 import ToastHost from './components/ToastHost.vue';
 import { attempt, closeUser, detail, dialog, dismissConfirm, initStores, page, panel, pickAll, pickingAll, selection, stepUser } from './stores.js';
 
@@ -51,4 +53,5 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
   <ToastHost />
   <ConfirmDialog />
   <AccountDialog />
+  <SyncDialog v-if="syncPicker.open" />
 </template>

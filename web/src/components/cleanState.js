@@ -86,7 +86,8 @@ export function estimateScan(people, { conditions, protectMutual, scanPosts }, s
     details[0] += least;
     details[1] += most;
   }
-  const pages = Math.ceil(people.length / 20);
+  // 24 小时内同步过关注列表就不再重读
+  const pages = people.some((u) => fresh(u.list_checked_at)) ? 0 : Math.ceil(people.length / 20);
   const average = (kind) => (settings[`${kind}MinSeconds`] + settings[`${kind}MaxSeconds`]) / 2;
   const seconds = (n) =>
     pages * average('readPage') + n * average('readDetail') + (settings.readRestEvery ? Math.floor(n / settings.readRestEvery) : 0) * settings.readRestSeconds;

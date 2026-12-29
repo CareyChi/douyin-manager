@@ -7,10 +7,11 @@ import AnimatedNumber from './AnimatedNumber.vue';
 import JobControls from './JobControls.vue';
 import ProgressBar from './ProgressBar.vue';
 import StateView from './StateView.vue';
+import SyncProgress from './SyncProgress.vue';
 import UiImage from './UiImage.vue';
 import { accounts, activeJobs, currentJob, finishedJob, panel } from '../stores.js';
 import { JOB_LABELS, JOB_STATUS, formatDuration } from '../format.js';
-import { describe, isUnknown, ITEM_STATUS, remaining } from './jobUtils.js';
+import { describe, isUnknown, ITEM_STATUS, remaining, syncProgress } from './jobUtils.js';
 import { useFound, useJobResults, useNow } from './jobResults.js';
 
 const route = useRoute();
@@ -26,7 +27,8 @@ const { items } = useJobResults(
 
 const handled = computed(() => job.value.done + job.value.failed);
 const elapsed = computed(() => formatDuration((job.value.finished_at ?? now.value) - job.value.created_at));
-const left = computed(() => remaining(job.value, items.value));
+const progress = computed(() => syncProgress(job.value));
+const left = computed(() => (job.value.type === 'sync' && progress.value ? progress.value.left : remaining(job.value, items.value)));
 const latest = computed(() =>
   (items.value ?? [])
     .filter((i) => i.done_at && i.status !== 'canceled')
@@ -60,14 +62,15 @@ const enter = () => {
       </p>
       <p v-if="job.total" class="count"><AnimatedNumber :value="handled" /><span class="muted"> / {{ job.total }}</span></p>
     </div>
-    <ProgressBar :value="handled" :max="job.total" :paused="job.status !== 'running'" :label="JOB_LABELS[job.type]" />
+    <SyncProgress v-if="progress && (job.type === 'sync' || !job.total)" :progress="progress" :paused="job.status !== 'running'" />
+    <ProgressBar v-else :value="handled" :max="job.total" :paused="job.status !== 'running'" :label="JOB_LABELS[job.type]" />
     <dl>
       <div><dt>已用时间</dt><dd>{{ elapsed }}</dd></div>
       <div v-if="left != null"><dt>预计剩余</dt><dd>{{ formatDuration(left) }}</dd></div>
       <div v-if="job.failed"><dt>失败</dt><dd class="bad">{{ job.failed }}</dd></div>
     </dl>
 
-    <TransitionGroup v-if="recent.length" tag="ul" name="list" class="recent" aria-label="最近处理">
+    <TransitionGroup v-if="recent.length && job.type !== 'sync'" tag="ul" name="list" class="recent" aria-label="最近处理">
       <li v-for="{ item, info } in recent" :key="item.target_id">
         <span class="thumb"><UiImage :src="info.image" :alt="info.name" :round="info.user" /></span>
         <span class="ellipsis">{{ info.name }}</span>

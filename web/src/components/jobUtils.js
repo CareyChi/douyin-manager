@@ -25,6 +25,32 @@ export function formatTime(t) {
 
 const KINDS = { following: '关注', follower: '粉丝', work: '作品', like: '点赞', collect: '收藏', watchlater: '稍后再看', all: '全部列表' };
 
+/**
+ * 同步与“读取关注列表”的实时条数。job.progress：{列表: {read, total, from, at, last, done}}，
+ * total 为空表示抖音没有给出总量。旧任务没有进度时返回 null。
+ */
+export function syncProgress(job) {
+  const entries = Object.entries(job?.progress ?? {});
+  if (!entries.length) return null;
+  const current = entries.filter(([, p]) => !p.done && p.at).sort((a, b) => b[1].at - a[1].at)[0]?.[0];
+  const rows = entries.map(([kind, p]) => ({
+    kind,
+    label: KINDS[kind] ?? kind,
+    read: p.read,
+    total: p.done ? p.read : p.total == null ? null : Math.max(p.total, p.read),
+    done: Boolean(p.done),
+    active: kind === current && ACTIVE.includes(job.status),
+  }));
+  const sized = rows.filter((r) => r.total != null);
+  const read = sized.reduce((n, r) => n + r.read, 0);
+  const total = sized.reduce((n, r) => n + r.total, 0);
+  // 各列表翻页间隔相同、每页条数不同：用当前列表的实际翻页速度估算全部剩余
+  const p = job.progress[current];
+  const speed = p && p.last > p.at ? (p.read - p.from) / p.size / (p.last - p.at) : 0;
+  const pages = entries.reduce((n, [, e]) => n + (e.done || e.total == null ? 0 : Math.max(0, e.total - e.read) / e.size), 0);
+  return { rows, read, total, active: rows.find((r) => r.active) ?? null, left: job.status === 'running' && speed > 0 && pages > 0 ? pages / speed : null };
+}
+
 /** 一条结果对应的对象：名称、图片、抖音链接 */
 export function describe(job, item, found) {
   const id = item.target_id;

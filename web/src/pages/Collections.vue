@@ -16,6 +16,7 @@ import UiSwitch from '../components/UiSwitch.vue';
 import { api } from '../api.js';
 import { accounts, attempt, confirm, confirmRevision, dataInvalidation, dataRevision, selection, startJob, toast } from '../stores.js';
 import { DRAG_TYPE } from '../format.js';
+import { pickSync } from '../components/syncPicker.js';
 import { BULK, readPages } from '../submission.js';
 import { useList } from '../useList.js';
 import { DENSITY_OPTIONS, SORT_OPTIONS, STATUS_OPTIONS, timeQuery, TIME_OPTIONS, withCover } from '../components/itemTools.js';
@@ -344,7 +345,7 @@ const parts = [
       <template v-if="!items.busy">
         <StateView v-if="filtered" compact title="没有符合的内容" action-label="清除筛选" @action="filter = { ...EMPTY }" />
         <StateView v-else-if="opened" compact title="收藏夹是空的" />
-        <StateView v-else compact title="没有收藏" action-label="同步" @action="attempt(() => startJob('sync'), '开始同步')" />
+        <StateView v-else compact title="没有收藏" action-label="同步" @action="pickSync('/collections')" />
       </template>
     </template>
     <LoadingPlaceholder v-else-if="items.total == null" variant="wall" :density="density" />

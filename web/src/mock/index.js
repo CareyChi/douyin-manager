@@ -48,8 +48,8 @@ const settings = {
   writeBatchSize: 0,
   writeBatchRestSeconds: 0,
   writeDailyLimit: 0,
-  readPageMinSeconds: 6.5,
-  readPageMaxSeconds: 9.5,
+  readPageMinSeconds: 4,
+  readPageMaxSeconds: 6,
   readDetailMinSeconds: 1.2,
   readDetailMaxSeconds: 2,
   readRestEvery: 500,
@@ -377,7 +377,7 @@ function createJob({ account, type, targets = [], params = {} }) {
     rules = { find: wordFinder(params.keywords), custom: wordFinder(params.customKeywords) };
     if (!ids.length) ids = account === 'mock-1' ? following.map((u) => u.sec_uid) : [];
   }
-  if (type === 'sync') ids = ['following', 'follower', 'work', 'like', 'collect', 'watchlater'];
+  if (type === 'sync') ids = params.kinds ?? ['following', 'follower', 'work', 'like', 'collect', 'watchlater'];
   if (type === 'folder-create') ids = [params.name];
   const job = {
     id: `job-${++jobSeq}`,

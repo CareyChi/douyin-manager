@@ -3,12 +3,15 @@ import { computed } from 'vue';
 import { Check, ChevronUp, Pause, X } from '@lucide/vue';
 import { activeJobs, currentJob, finishedJob, panel } from '../stores.js';
 import { JOB_LABELS, JOB_STATUS } from '../format.js';
+import { syncProgress } from './jobUtils.js';
 
 const job = computed(() => currentJob.value ?? finishedJob.value);
 const others = computed(() => Math.max(0, activeJobs.value.length - 1));
 const text = computed(() => {
   const { type, status, done, failed, total } = job.value;
   const label = JOB_LABELS[type] ?? type;
+  const progress = type === 'sync' && syncProgress(job.value);
+  if (status === 'running' && progress?.total) return `${label} ${Math.floor((progress.read / progress.total) * 100)}%`;
   if (status === 'running') return total ? `${label} ${done + failed}/${total}` : `${label}中`;
   return `${label}${JOB_STATUS[status]}`;
 });

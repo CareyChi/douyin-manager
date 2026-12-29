@@ -15,7 +15,7 @@ function harness(t) {
   const handlers={};
   registerSync({register:(type,h)=>{handlers[type]=h;}});
   const ctx={db,account:'a',jobId:'j',params:{},demo:true,signal:new AbortController().signal,
-    session:async()=>s,checkpoint:()=>{},pace:async()=>{},emit:()=>{}};
+    session:async()=>s,checkpoint:()=>{},pace:async()=>{},emit:()=>{},progress:()=>{}};
   return {db,world,s,ctx,...handlers};
 }
 
@@ -230,4 +230,23 @@ test('同步首尾、逐页前后的身份核验不额外等待请求节奏',asy
   }});
   const [item]=sync.prepare(ctx,['like']); await sync.run(ctx,item);
   assert.deepEqual(trace,['self','page','self','read0','self','page','self','read1','self','self']);
+});
+
+test('同步逐页报告条数与总量；中断后继续从已读条数接着算，结束后保留抖音总量',async t=>{
+  const {db,s,world,ctx,sync}=harness(t),seen=[];
+  world.following=new Set([...world.following].slice(0,50));
+  let fail=true;
+  ctx.progress=(kind,p)=>{seen.push([kind,p]);const j=db.jobs.get('j');db.jobs.put({...j,state:{...j.state,progress:{...j.state?.progress,[kind]:p}}});};
+  ctx.session=async()=>({...s,request:(m,p,o)=>fail&&p.includes('/following/list/')&&String(o.query.max_time)==='40'?{status_code:-1}:s.request(m,p,o)});
+  for(const id of ['following','like'])db.job_items.put({job_id:'j',target_id:id,status:'pending',snapshot:{kinds:[id]}});
+  const [item]=sync.prepare(ctx,['following']);
+  await assert.rejects(sync.run(ctx,item));
+  const reads=()=>seen.filter(([k,p])=>k==='following'&&p.at).map(([,p])=>p.read);
+  const total=db.accounts.get('a').counts.following;
+  assert.deepEqual(reads(),[0,20,40]);assert.equal(seen.find(([k])=>k==='like')[1].read,0,'未开始的列表也先给出总量');
+  assert.ok(seen.every(([k,p])=>k!=='following'||p.total===total));
+  fail=false;seen.length=0;await sync.run(ctx,item);
+  assert.deepEqual(reads(),[40,50]);assert.equal(seen.find(([k,p])=>k==='following'&&p.at)[1].from,40);
+  assert.equal(seen.at(-1)[1].done,true);assert.equal(seen.at(-1)[1].read,50);
+  assert.equal(db.accounts.get('a').counts.following,total);
 });
