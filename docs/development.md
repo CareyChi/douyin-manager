@@ -291,19 +291,19 @@ Chrome 按各平台的标准安装位置查找，Windows 找不到时用 Edge，
 | --- | --- | --- | --- | --- | --- |
 | P0 | 登录方案验证、接口核对、项目骨架 | — | 主会话 | — | ✔ 完成 |
 | C1 | CI、发版规则与打包 | `.github/` `scripts/` | 主会话 | — | ✔ 完成 |
-| B1 | 数据表、查询、HTTP 路由、来源校验、SSE、设置 | `index.js` `db.js` | Neon low | Sonnet medium → Astra low | 未开始 |
-| B2 | 两种浏览器连接、登录检测、页内请求、断线处理 | `browser.js` | Helium high | Opus low → Astra low | 未开始 |
-| F1 | 设计变量、动画、控制条、点阵、荧光标记、弹窗、封面墙、头像墙 | `styles/` `components/` `App.vue` | Sonnet high | Helium high | 未开始 |
-| B3 | 读取接口与字段整理，核实 §3.1 与图片视频加载 | `douyin.js` | Neon low | Sonnet medium → Astra low | 未开始 |
-| B4 | 任务队列：间隔、上限、暂停继续、重启恢复、风控暂停 | `jobs.js` | Helium high | Opus low → Astra low | 未开始 |
-| F2 | 总览、设置与账号添加 | `Overview.vue` `Settings.vue` | Sonnet medium | Helium medium | 未开始 |
-| F3 | 作品、点赞、收藏、稍后再看 | `Works.vue` `Likes.vue` `Collections.vue` `WatchLater.vue` | Sonnet medium | Helium medium | 未开始 |
-| F4 | 关注、粉丝 | `Following.vue` `Followers.vue` | Sonnet medium | Helium medium | 未开始 |
-| F5 | 任务中心与控制条任务面板 | `Jobs.vue` `JobPanel.vue` | Sonnet low | Helium medium → Haiku xhigh | 未开始 |
-| B5 | 列表同步、导出、作品下载 | `sync.js` | Neon low | Sonnet medium → Astra low | 未开始 |
-| B6 | 清理条件判断与扫描，附条件判断测试 | `clean.js` `clean.test.js` | Neon low | Sonnet medium → Astra low | 未开始 |
-| B7 | 写入操作，核实 §3.2 | `douyin.js` | Neon low | Sonnet medium → Astra low | 未开始 |
-| F6 | 清理关注流程、用户详情 | `Clean.vue` `UserDetail.vue` | Sonnet high | Helium high | 未开始 |
+| B1 | 数据表、查询、HTTP 路由、来源校验、SSE、设置 | `index.js` `db.js` | Dot high | Neon low → Sonnet medium → Astra low | 未开始 |
+| B2 | 两种浏览器连接、登录检测、页内请求、断线处理 | `browser.js` | Dot ultra | Helium high → Opus low → Astra low | 未开始 |
+| F1 | 设计变量、动画、控制条、点阵、荧光标记、弹窗、封面墙、头像墙 | `styles/` `components/` `App.vue` | Sonnet high | Dot ultra → Helium high | 未开始 |
+| B3 | 读取接口与字段整理，核实 §3.1 与图片视频加载 | `douyin.js` | Dot high | Neon low → Sonnet medium → Astra low | 未开始 |
+| B4 | 任务队列：间隔、上限、暂停继续、重启恢复、风控暂停 | `jobs.js` | Dot ultra | Helium high → Opus low → Astra low | 未开始 |
+| F2 | 总览、设置与账号添加 | `Overview.vue` `Settings.vue` | Sonnet medium | Dot high → Helium medium | 未开始 |
+| F3 | 作品、点赞、收藏、稍后再看 | `Works.vue` `Likes.vue` `Collections.vue` `WatchLater.vue` | Sonnet medium | Dot high → Helium medium | 未开始 |
+| F4 | 关注、粉丝 | `Following.vue` `Followers.vue` | Sonnet medium | Dot high → Helium medium | 未开始 |
+| F5 | 任务中心与控制条任务面板 | `Jobs.vue` `JobPanel.vue` | Sonnet low | Dot medium → Helium medium → Haiku xhigh | 未开始 |
+| B5 | 列表同步、导出、作品下载 | `sync.js` | Dot high | Neon low → Sonnet medium → Astra low | 未开始 |
+| B6 | 清理条件判断与扫描，附条件判断测试 | `clean.js` `clean.test.js` | Dot high | Neon low → Sonnet medium → Astra low | 未开始 |
+| B7 | 写入操作，核实 §3.2 | `douyin.js` | Dot high | Neon low → Sonnet medium → Astra low | 未开始 |
+| F6 | 清理关注流程、用户详情 | `Clean.vue` `UserDetail.vue` | Sonnet high | Dot ultra → Helium high | 未开始 |
 | V1 | 后端审查：误删误取关、任务恢复、来源校验 | 只读 | Dot high | Terra xhigh → Helium xhigh → Sonnet high | 未开始 |
 | V2 | 前端审查：状态、交互、动画、深色 | 只读 | Dot high | Helium high → Sonnet high | 未开始 |
 | V3 | 实际运行全部页面并截图 | — | Haiku xhigh | Terra medium | 未开始 |
