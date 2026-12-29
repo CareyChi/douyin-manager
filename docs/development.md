@@ -1,0 +1,312 @@
+# 开发文档
+
+本机运行的抖音账户管理工具：管理作品、点赞、收藏、关注与粉丝，并按条件清理关注列表。双击启动文件，在浏览器中使用。支持 Windows x64、Windows arm64、macOS arm64。
+
+标注“待核实”的内容没有真实样本或没有实际调用过，对应任务里先核实再定稿。
+
+## 1. 技术方案
+
+| 部分 | 选型 |
+| --- | --- |
+| 后端 | Node 24（最低 22.13），零第三方依赖：`node:http`、`node:sqlite`、内置 `WebSocket`（连接 CDP） |
+| 前端 | Vue 3 + Vue Router + Vite，图标用 `@lucide/vue`，样式手写，不用组件库 |
+| 进度推送 | SSE |
+| 数据目录 | Windows `%LOCALAPPDATA%\douyin-manager`，macOS `~/Library/Application Support/douyin-manager`，可用环境变量 `DM_DATA_DIR` 覆盖。内含 `app.db` 与 `profiles/<账号ID>/`；更新程序不影响数据 |
+| 启动 | `start.bat`、`start.command` 运行 `node server/index.js --open`，监听成功后打开默认浏览器；端口已被本工具占用时直接打开已有页面 |
+
+```
+server/  index.js 入口与路由   db.js 表与查询     browser.js 浏览器连接
+         douyin.js 抖音接口    jobs.js 任务队列   sync.js 列表同步
+         clean.js 清理条件
+web/     src/styles/ 设计变量与动画   src/components/ 公共组件
+         src/pages/ 页面              src/api.js 请求与 SSE
+```
+
+## 2. 登录态
+
+2026-12-29 在本机实测：
+
+| 方案 | 结果 |
+| --- | --- |
+| 读取常用浏览器的 Cookie 文件 | 不采用。运行时文件被锁，内容有 App-Bound 加密 |
+| 无头浏览器 | 不可用，进入“验证码中间页” |
+| 连接常用 Chrome | **可用**，直接复用已有登录 |
+| 工具独立的有头 Chrome 配置 | 页面与公开接口**可用**，最小化启动也正常；扫码登录后的读取待核实 |
+
+两种方式都支持，拿到浏览器连接后走同一套代码：
+
+- **常用 Chrome**：用户在 `chrome://inspect/#remote-debugging` 打开开关，工具从 Chrome 用户目录（Windows `%LOCALAPPDATA%\Google\Chrome\User Data`，macOS `~/Library/Application Support/Google/Chrome`）的 `DevToolsActivePort` 读出端口与路径，连接 `ws://127.0.0.1:<端口><路径>`，用户在 Chrome 中点“允许”。适合只有一个账号、不想扫码。工具只操作自己新建的抖音标签页，不枚举、不读取其他标签页，断开时关闭自己的标签页。
+- **独立配置**：以 `--user-data-dir=<数据目录>/profiles/<ID> --remote-debugging-port=<端口>` 启动，首次扫码，之后最小化运行。适合多账号和长期使用。
+
+添加账号时检测到开关已打开就默认选“常用 Chrome”，否则默认选“独立配置”。界面写明：调试开关打开期间，经允许的本机程序可以控制整个 Chrome，不用时应关闭。
+
+登录判断：`/aweme/v1/web/user/profile/self/` 返回 `user.sec_uid` 为已登录，`status_code` 8 为未登录。
+
+Chrome 按各平台的标准安装位置查找，Windows 找不到时用 Edge，也可在设置中指定。以上实测都在 Windows x64 上进行，其他平台未实机验证。
+
+## 3. 抖音接口
+
+所有请求都在抖音标签页内用 `fetch` 发出，签名参数由页面自己的脚本补上，不逆向、不伪造。公共参数：`device_platform=webapp&aid=6383&channel=channel_pc_web&pc_client_type=1&version_code=170400&version_name=17.4.0&platform=PC`。POST 用表单编码。页面刚打开时可能返回空响应，等待 1.5 秒重试，最多 3 次。
+
+### 3.1 读取
+
+路径省略前缀 `/aweme/v1/web`。
+
+| 数据 | 接口 | 分页与说明 | 状态 |
+| --- | --- | --- | --- |
+| 自己的资料 | `GET /user/profile/self/` | | 已实测 |
+| 作品 | `GET /aweme/post/` | `sec_user_id, max_cursor, count` | 已实测 |
+| 点赞 | `GET /aweme/favorite/` | `sec_user_id, max_cursor, min_cursor=0, count` | 已实测 |
+| 收藏 | `POST /aweme/listcollection/` | `cursor, count`；返回 `invalid_item_count` | 已实测 |
+| 收藏夹 | `GET /collects/list/` | `cursor, count` | 已实测 |
+| 收藏夹内作品 | `GET /collects/video/list/` | `collects_id, cursor, count` | 已实测 |
+| 稍后再看 | `GET /watchlater/list/` | `offset, list_type=0, operate_type=0` | 已实测 |
+| 关注 | `GET /user/following/list/` | `user_id, sec_user_id, count=20, max_time, source_type`；首页 `source_type=4, max_time=0`，之后 `source_type=1`，`max_time` 取上页 `min_time` | 首页已实测，翻页待核实 |
+| 粉丝 | `GET /user/follower/list/` | 同上，`source_type` 待核实 | 待核实 |
+| 他人资料 | `GET /user/profile/other/` | `sec_user_id` | 已实测 |
+
+### 3.2 写入
+
+参数取自抖音网页端脚本，“已实测”为 2026-12-29 用真实账号调用成功并还原。
+
+| 操作 | 接口（均为 POST） | 参数 | 状态 |
+| --- | --- | --- | --- |
+| 取关 / 关注 | `/commit/follow/user/` | `user_id, type`：0 取关，1 关注；返回新的 `follow_status` | 已实测 |
+| 批量取消点赞 | `/cancel/item/digg/multi/` | `aweme_ids` 逗号分隔，`item_type_map`：JSON `{作品ID: 类型}`，普通视频为 0 | 已实测 |
+| 批量取消收藏 | `/aweme/cancel/collect/multi/` | `aweme_ids`，`aweme_type_map`：同上 | 已实测 |
+| 移动到收藏夹 | `/collects/video/move/` | 放在**查询串**，请求体为空：`item_ids` 重复传多个，`item_type=2, to_collects_id, collects_name, update_collects_sort=true` | 已实测 |
+| 新建收藏夹 | `/collects/maintain/` | 放在**查询串**：`version_code=230000, version_name=23.0.0, action=1, collects_name, secret`；返回 `collects_info.collects_id_str` | 已实测 |
+| 删除收藏夹 | 同上 | `action=2, collects_id` | 已实测 |
+| 收藏夹改名 | 同上 | `action=0, collects_id, collects_name, secret` | **失败**：用 `version_code=170400` 返回 3002184“操作失败”；改用与新建相同的版本参数，待核实 |
+| 移出稍后再看 | `/watchlater/remove/` | 请求体为 JSON 字符串，请求头仍用表单类型：`remove_item_ids` 数组，`remove_type=0` | 已实测 |
+| 批量删除作品、改可见范围 | `/aweme/delete/multi/` | `aweme_ids`，`action_type`：0 删除，1 公开，2 私密，3 好友可见 | 未实测，账号没有作品 |
+| 移除粉丝 | `/remove/follower/` | `sec_user_id` | 未实测，不可还原 |
+
+批量接口每次最多 50 条，返回的 `fatal_ids` 记为失败项。
+
+### 3.3 错误码
+
+8 未登录，9 账号被封禁，3170 用户不存在，3009008 收藏太快，3009007 收藏受限。另据同类开源项目记录，读取过快时会返回 HTTP 444 或 502。
+
+## 4. 功能
+
+所有列表都支持：搜索、筛选、排序、单选、多选、全选当前筛选结果、导出 CSV。
+
+| 页面 | 内容 |
+| --- | --- |
+| 总览 | 账号卡片、各列表数量、关注健康度（正常、停更、零作品、异常）、最近任务、快捷入口 |
+| 作品 | 按可见范围、类型、时间筛选，按播放、点赞、评论排序；批量删除、改可见范围、下载备份 |
+| 点赞 | 按作者、关键词、时间筛选；批量取消点赞 |
+| 收藏 | 收藏夹与其中内容；新建、改名、删除收藏夹，批量移动、批量取消收藏，一键清理失效内容 |
+| 稍后再看 | 列表与批量移出 |
+| 关注 | 按互关、认证、作品数、粉丝数、最近更新筛选；批量取关、加入白名单 |
+| 清理关注 | 见 §5 |
+| 粉丝 | 筛选未回关的粉丝；批量回关、移除粉丝 |
+| 任务中心 | 进度、暂停、继续、取消、逐条结果、重试失败项；取关记录可重新关注 |
+| 设置 | 账号与连接方式、操作间隔、每日上限、关键词库、白名单、主题 |
+
+**用户详情**：在任何出现用户的地方点击头像展开。显示头像、简介、数据、账号状态、命中的清理条件和作品网格，点作品可直接播放，底部有“取关”“加入白名单”“在抖音打开”。列表位置与勾选保持不变，可用上下键切换到前后一个用户。
+
+下载只针对自己的作品。封面和视频地址会过期，打开时重新获取。已实测：封面可直接加载；视频取 `play_addr.url_list` 中域名为 `www.douyin.com` 的一条，可直接播放，其余 CDN 地址返回 403。页面保留 `no-referrer`。
+
+## 5. 清理关注
+
+### 5.1 条件
+
+每条独立勾选，可单选或多选。默认满足任一条件即列入，可切换为同时满足。
+
+| 条件 | 判断方式 | 额外请求 |
+| --- | --- | --- |
+| 简介含排斥性或性别对立言论 | 简介命中关键词库，例如“男的别关注”“男生勿扰”“拒绝男粉”；词库可增删，支持正则 | 无 |
+| 没有发布过作品 | 主页 `aweme_count` 为 0。关注列表里的同名字段与主页不一致，不能用 | 资料 |
+| 长期未更新 | 最新作品距今超过 N 天，默认 90，可改。取第一页 `create_time` 的最大值，避免被置顶作品误导；没有作品的归上一条 | 作品 |
+| 账号被禁言 | 关注列表的 `ban_user_functions`、`punish_remind_info`、`special_state_info`，**待核实**；不可用时改为打开主页识别“已被禁言”提示条 | 无 / 主页 |
+| 账号已注销 | `user_canceled`，或资料接口返回 3170 | 无 / 资料 |
+| 账号被封禁 | 资料中 `is_ban`，或返回 9 | 资料 |
+| 没有回关我 | `follower_status` 为 0 | 无 |
+| 私密账号 | `secret` 为 1 | 无 |
+| 企业或营销号 | 有企业认证，或开通商品橱窗 | 无 |
+| 粉丝数低于 N | `follower_count` | 无 |
+| 自定义关键词 | 匹配昵称或简介 | 无 |
+
+禁言没有真实样本，核实之前界面标“疑似”，默认不勾选。
+
+**保护名单**优先于所有条件：白名单始终排除，“互相关注”默认排除、可关闭。
+
+### 5.2 流程
+
+1. **选条件**：条件逐条勾选，带参数的展开设置，实时显示预计请求数与耗时。
+2. **扫描**：先同步关注列表，再只对需要的用户请求资料与作品。结果边扫边出，可暂停；24 小时内查过的用户直接用缓存。请求失败的用户列入“未能判断”，不算命中。
+3. **审核**：显示待取关用户的头像、昵称、简介（高亮命中词）、最近更新和命中原因标签。默认全部勾选，可逐个取消、按原因筛选、移入白名单、点开看作品。
+4. **执行**：确认框写明人数、预计耗时和前几位用户，确认后进入任务队列。每一条取关前重新核对它仍在关注中。
+
+### 5.3 执行限制
+
+抖音没有公布限额。下列默认值参考社区经验与同类开源项目的记录，都可在设置中修改：
+
+| 操作 | 默认节奏 | 依据 |
+| --- | --- | --- |
+| 取关等写入 | 串行，间隔随机 3–8 秒，持续执行到完成；分批休息与每日上限为可选设置，默认关闭 | 间隔 3 秒以上来自社区经验 |
+| 读取关注列表 | 每页 20 条，间隔 6.5–9.5 秒 | 过快时约 110–170 页后被限流 |
+| 读取用户作品与资料 | 串行，间隔 1.2–2 秒；每 500 次休息 15 分钟 | 约 55 次/分钟时，250–700 个账号触发限流 |
+
+- **取关不并发**：单次请求只要约 0.4 秒，耗时几乎全在间隔上；并发只会提高瞬时频率，不能在同样的频率下更快。每个账号同一时间只运行一个写入任务，不同账号互不影响。
+- 读取被限流时暂停 30 分钟再继续，最多 3 次，进度保留。
+- 写入时遇到验证码、未登录、操作频繁，立即暂停并提示用户处理，不自动重试。
+- 删除作品、删除收藏夹不可恢复，需要在确认框输入数量才能执行。
+- 取关前把用户资料存入任务记录，之后可在任务中心重新关注。对方是私密账号时需重新申请。
+
+## 6. 数据与接口
+
+### 6.1 数据表
+
+| 表 | 主要字段 |
+| --- | --- |
+| `accounts` | `id, mode(chrome/profile), uid, sec_uid, nickname, avatar, counts, last_sync_at` |
+| `users` | `sec_uid, uid, nickname, avatar, signature, aweme_count, follower_count, verify, secret, canceled, banned, muted, last_post_at, checked_at` |
+| `user_rel` | `account_id, kind(following/follower), sec_uid, mutual, whitelisted, pos` |
+| `items` | `aweme_id, type, title, cover, author_sec_uid, author_name, created_at, duration, stats` |
+| `item_rel` | `account_id, kind(work/like/collect/watchlater), aweme_id, folder_id, visibility, invalid, pos` |
+| `folders` | `account_id, id, name, count` |
+| `jobs` | `id, account_id, type, params, status, total, done, failed, created_at, finished_at` |
+| `job_items` | `job_id, target_id, snapshot, status, message, done_at` |
+| `settings` | `key, value` |
+
+同步完整结束后才删除本地多余的关系，中途失败保留原数据。
+
+### 6.2 本地接口
+
+服务只监听 `127.0.0.1:5178`，并校验 `Host` 与 `Origin`，防止其他网页借浏览器发起取关或删除。返回 `{data}` 或 `{error}`。
+
+| 接口 | 作用 |
+| --- | --- |
+| `GET/POST /api/accounts`，`DELETE /api/accounts/:id` | 账号列表、添加、移除 |
+| `POST /api/accounts/:id/connect`、`/disconnect` | 连接、断开；未登录时弹出浏览器扫码 |
+| `GET /api/overview?account=` | 总览 |
+| `GET /api/items?account=&kind=&folder=&q=&sort=&offset=` | 作品、点赞、收藏、稍后再看；每页 60 |
+| `GET /api/users?account=&kind=&q=&filter=&sort=&offset=` | 关注、粉丝；每页 60 |
+| `GET /api/users/:sec_uid`、`/works?cursor=` | 用户详情与作品，实时获取 |
+| `POST /api/whitelist` | 增删白名单 |
+| `POST /api/folders` | 新建、改名、删除收藏夹 |
+| `GET /api/export?kind=` | 导出 CSV |
+| `POST /api/jobs` | 创建任务：`{account, type, targets, params}` |
+| `POST /api/jobs/:id/pause`、`/resume`、`/cancel`、`/retry` | 控制任务 |
+| `GET /api/jobs`、`/api/jobs/:id` | 任务列表与逐条结果 |
+| `GET/PUT /api/settings` | 设置 |
+| `GET /api/events` | SSE：`job`、`job-item`、`scan-hit`、`account` |
+
+任务类型：`sync, scan, unfollow, follow, remove-follower, delete-work, set-visibility, unlike, uncollect, move-collect, remove-watchlater, download`。
+
+任务状态：`queued, running, paused, done, canceled, failed`。服务重启后，运行中的任务变为 `paused`，由用户决定是否继续。
+
+## 7. 界面
+
+界面与交互形式原创。不打开、不参考 `douyin-suite` 的界面（`web/` 目录、截图与使用手册），也不照搬抖音、同类工具或后台模板的布局与样式。设计只依据本节。
+
+### 7.1 概念：荧光笔与点阵
+
+整理账号就像拿荧光笔在名单上做标记，全部界面围绕两个元素：
+
+- **荧光笔**：选中、命中、当前位置都用同一种荧光色“划过”来表示。勾选用户时荧光从左向右划过这一行；简介命中的词用同样的笔触标出。
+- **点阵**：每个关注的人是一个点，整个关注列表就是一片点阵。总览用它表示健康度，清理时命中的点亮起并聚到一侧，执行时逐个消失。点数多时用 canvas 绘制。
+
+### 7.2 布局
+
+没有左侧菜单，也没有顶部标签栏。最小支持 1024px 宽。
+
+- **底部控制条**：悬浮居中，是唯一的常驻控件，依次为页面入口、账号头像、同步。它随状态变形：选中内容后变为已选数量与可用操作；有任务运行时外沿显示进度，点击向上展开任务面板。危险操作在最右侧，与其他操作隔开。
+- **页面标题**：左上角的大号文字与数量，例如“关注 1,284”，数量随筛选变化。搜索与筛选写成一句可点击修改的话，例如“显示 *全部* 用户，按 *最近更新* 排列”，不用成排的下拉框。
+
+| 页面 | 形式 |
+| --- | --- |
+| 总览 | 整屏点阵，按活跃、停更、零作品、异常分区；点击一个区域进入对应的关注筛选。四周放作品、点赞、收藏的数量 |
+| 关注、粉丝 | 按最近更新分段的头像墙：本周、本月、三个月内、更久、没有作品。未扫描过的单独一段。可切换为紧凑列表 |
+| 作品 | 按月份排开的横向胶片带，每月一条，高度随播放量变化 |
+| 点赞、稍后再看 | 疏密可调的封面墙，悬停显示标题与作者 |
+| 收藏 | 收藏夹是顶部一排叠放的封面，点开后封面摊开成墙；拖动作品到收藏夹即可移动，也可在控制条操作 |
+| 清理关注 | 单页完成：左侧点阵，右侧条件。勾选条件时对应的点亮起，扫描结果实时聚拢；进入审核后点展开为带头像的名单 |
+| 任务中心 | 竖向时间线，每个任务是一段，展开看逐条结果 |
+| 设置 | 单列问答式分组，改动即保存 |
+
+用户详情从被点击的头像原位放大展开，占右侧半屏，关闭时收回原处。
+
+### 7.3 视觉
+
+设计变量写在 `web/src/styles/tokens.css`，组件不写散落的颜色值。支持浅色、深色、跟随系统。
+
+| 用途 | 浅色 | 深色 |
+| --- | --- | --- |
+| 底色 | `#EEF1EF` | `#121615` |
+| 表面 | `#FBFCFB` | `#1B201F` |
+| 文字 | `#17201E` | `#E8EDEB` |
+| 次要文字 | `#5B6764` | `#94A09C` |
+| 荧光 | `#D6F24A` | `#D6F24A` |
+| 危险 | `#C03522` | `#FF7A66` |
+
+- 荧光色只作底色，上面的文字固定用 `#17201E`；不用荧光色写字。除荧光与危险色外不加其他彩色，色彩留给头像与封面。不用抖音的红青配色、商标与图标。
+- 层次靠三层底色、大小对比和留白，阴影只用于控制条与浮层，卡片不加边框和阴影。
+- 标题 40px 粗体，正文 14px，辅助信息 12px；数字用等宽数字。字体用系统中文字体。
+- 圆角：控件 8px，封面 6px，浮层与控制条 20px。间距以 4px 为单位。
+- 文案只写操作与状态，不写教程和开发说明。
+
+### 7.4 动画
+
+除荧光笔划过用 `clip-path`、点阵用 canvas 外，只动画 `transform` 与 `opacity`。遵循 `prefers-reduced-motion`。
+
+| 场景 | 效果 |
+| --- | --- |
+| 页面切换 | 标题与数量先换，内容淡入并上移 8px，220ms |
+| 选中 | 荧光从左向右划过，160ms；取消时反向收回 |
+| 点阵 | 分区、聚拢与消失时各点沿曲线移动，600ms，按位置错开 |
+| 控制条 | 在导航、操作、任务三种状态间连续变形，280ms |
+| 用户详情 | 头像从原位放大到详情位置，内容随后出现，320ms；关闭时收回 |
+| 收藏夹 | 叠放的封面摊开与收拢，320ms |
+| 列表移除 | 缩小淡出，其余项平滑补位 |
+| 数字与进度 | 平滑递增 |
+| 加载 | 与实际布局一致的占位图形 |
+
+每个页面都处理：加载、空、错误、未登录、长文本、图片加载失败、深色。
+
+## 8. 发版
+
+工作流为 `.github/workflows/ci.yml`，规则在 `scripts/release.mjs`，打包在 `scripts/package.mjs`。只改文档不触发。
+
+| 触发 | 结果 |
+| --- | --- |
+| 拉取请求 | 检查与打包，不发布 |
+| 推送 `main` | 程序自上次发布后有改动时，发布预发布版 `v<下一正式版本>+<提交前 8 位>` |
+| 手动触发并勾选发布 | 从 `main` 发布正式版 `v<版本>`，`package.json` 的版本必须等于下一正式版本 |
+
+- 首个正式版为 `v0.1.1`，之后每次加一个补丁号；只有正式版会推进版本号。
+- 三个平台都在对应系统上测试、构建、打包，并用包内文件实际启动一次，全部成功才发布。
+- 产物为 `douyin-manager-<版本>-<windows-x64|windows-arm64|macos-arm64>.zip` 与 `SHA256SUMS`。包内自带 Node，解压即用。
+- 没有正式版时保留最新 5 个预发布版；有正式版时保留 1 个更早的与之后最新 4 个。
+- 程序没有签名，首次打开时 Windows 与 macOS 会提示，README 写明如何放行。
+
+## 9. 开发清单
+
+模型分工见 workflow.md（仅本机）。一次开发完成，不分阶段交付；依赖满足的任务并行。
+
+| 编号 | 任务 | 文件 | 首选模型 | 备选 | 状态 |
+| --- | --- | --- | --- | --- | --- |
+| P0 | 登录方案验证、接口核对、项目骨架 | — | 主会话 | — | ✔ 完成 |
+| C1 | CI、发版规则与打包 | `.github/` `scripts/` | 主会话 | — | ✔ 完成 |
+| B1 | 数据表、查询、HTTP 路由、来源校验、SSE、设置 | `index.js` `db.js` | Dot high | Sonnet medium → Astra low → Neon low | 未开始 |
+| B2 | 两种浏览器连接、登录检测、页内请求、断线处理 | `browser.js` | Dot ultra | Opus medium → Neon medium → Astra low | 未开始 |
+| F1 | 设计变量、动画、控制条、点阵、荧光标记、弹窗、封面墙、头像墙 | `styles/` `components/` `App.vue` | Dot ultra | Sonnet high → Helium high | 未开始 |
+| B3 | 读取接口与字段整理，核实 §3.1 与图片视频加载 | `douyin.js` | Dot high | Sonnet medium → Astra low → Neon low | 未开始 |
+| B4 | 任务队列：间隔、上限、暂停继续、重启恢复、风控暂停 | `jobs.js` | Dot ultra | Opus medium → Neon medium → Astra low | 未开始 |
+| F2 | 总览、设置与账号添加 | `Overview.vue` `Settings.vue` | Dot high | Sonnet medium → Helium medium | 未开始 |
+| F3 | 作品、点赞、收藏、稍后再看 | `Works.vue` `Likes.vue` `Collections.vue` `WatchLater.vue` | Dot high | Sonnet medium → Helium medium | 未开始 |
+| F4 | 关注、粉丝 | `Following.vue` `Followers.vue` | Dot high | Sonnet medium → Helium medium | 未开始 |
+| F5 | 任务中心与控制条任务面板 | `Jobs.vue` `JobPanel.vue` | Dot medium | Sonnet low → Helium medium → Haiku xhigh | 未开始 |
+| B5 | 列表同步、导出、作品下载 | `sync.js` | Dot high | Sonnet medium → Astra low → Neon low | 未开始 |
+| B6 | 清理条件判断与扫描，附条件判断测试 | `clean.js` `clean.test.js` | Dot high | Sonnet medium → Astra low → Neon low | 未开始 |
+| B7 | 写入操作，核实 §3.2 | `douyin.js` | Dot high | Sonnet medium → Astra low → Neon low | 未开始 |
+| F6 | 清理关注流程、用户详情 | `Clean.vue` `UserDetail.vue` | Dot ultra | Sonnet high → Helium high | 未开始 |
+| V1 | 后端审查：误删误取关、任务恢复、来源校验 | 只读 | Dot high | Terra high → Neon low → Sonnet medium | 未开始 |
+| V2 | 前端审查：状态、交互、动画、深色 | 只读 | Dot high | Neon high → Sonnet high | 未开始 |
+| V3 | 实际运行全部页面并截图 | — | Haiku xhigh | Terra medium | 未开始 |
+| V4 | README 使用说明 | `README.md` | Haiku xhigh | Terra medium | 未开始 |
+
+前端在后端完成前按 §6.2 的接口用示例数据开发。

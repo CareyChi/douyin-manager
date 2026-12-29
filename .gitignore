@@ -1,0 +1,25 @@
+# 本机开发规则与任务记录
+/AGENTS.md
+/CLAUDE.md
+/docs/workflow.md
+/.claude/
+/.runs/
+
+# 依赖与构建输出
+node_modules/
+/dist/
+/release/
+
+# 运行数据、登录态与密钥
+/data/
+.env
+.env.*
+!.env.example
+*cookie*.json
+*cookie*.txt
+*.db
+*.db-*
+*.sqlite*
+*.pem
+*.key
+*.log
