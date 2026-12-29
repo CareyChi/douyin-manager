@@ -7,8 +7,8 @@ const finalStates = new Set(['done','failed','canceled']);
 const localDay = () => new Date().toLocaleDateString('sv-SE');
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const options = {
-  writeMinSeconds:3, writeMaxSeconds:8, writeBatchSize:0, writeBatchRestSeconds:0, writeDailyLimit:0,
-  readPageMinSeconds:1.5, readPageMaxSeconds:3, readDetailMinSeconds:1.5, readDetailMaxSeconds:3,
+  writeMinSeconds:3, writeMaxSeconds:6, writeBatchSize:0, writeBatchRestSeconds:0, writeDailyLimit:0,
+  readPageMinSeconds:1.5, readPageMaxSeconds:3.5, readDetailMinSeconds:1.5, readDetailMaxSeconds:3.5,
   readRestEvery:0, readRestSeconds:900,
 };
 const publicCols='id,account_id,type,params,status,total,done,failed,created_at,finished_at,message,resume_at,'+

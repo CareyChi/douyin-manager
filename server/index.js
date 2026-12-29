@@ -15,8 +15,8 @@ const DIST=path.resolve(import.meta.dirname,'../dist');
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon','.woff2':'font/woff2'};
 const clients=new Set();
 const defaults={theme:'system',keywords:[],browser_path:'',
-  writeMinSeconds:3,writeMaxSeconds:8,writeBatchSize:0,writeBatchRestSeconds:0,writeDailyLimit:0,
-  readPageMinSeconds:1.5,readPageMaxSeconds:3,readDetailMinSeconds:1.5,readDetailMaxSeconds:3,readRestEvery:0,readRestSeconds:900};
+  writeMinSeconds:3,writeMaxSeconds:6,writeBatchSize:0,writeBatchRestSeconds:0,writeDailyLimit:0,
+  readPageMinSeconds:1.5,readPageMaxSeconds:3.5,readDetailMinSeconds:1.5,readDetailMaxSeconds:3.5,readRestEvery:0,readRestSeconds:900};
 export function emit(type,data){
   if(!['account','job','job-item','scan-hit'].includes(type)) throw Error('未知事件');
   const line='event: '+type+'\ndata: '+JSON.stringify(data)+'\n\n';
