@@ -1,0 +1,80 @@
+/* 设计变量，见 development.md §7.3。组件只引用这里的变量。 */
+:root {
+  color-scheme: light dark;
+
+  --bg: light-dark(#eef1ef, #121615);
+  --surface: light-dark(#fbfcfb, #1b201f);
+  --text: light-dark(#17201e, #e8edeb);
+  --text-2: light-dark(#5b6764, #94a09c);
+  --mark: #d6f24a;
+  --on-mark: #17201e;
+  --danger: light-dark(#c03522, #ff7a66);
+  --on-danger: light-dark(#fbfcfb, #121615);
+
+  /* 由文字色派生的中性色 */
+  --line: color-mix(in srgb, var(--text) 10%, transparent);
+  --hover: color-mix(in srgb, var(--text) 6%, transparent);
+  --sunken: color-mix(in srgb, var(--text) 7%, var(--bg));
+  --danger-soft: color-mix(in srgb, var(--danger) 12%, transparent);
+
+  /* 盖在图片上的暗层，两种主题一致 */
+  --scrim: rgb(18 22 21 / 0.72);
+  --scrim-0: rgb(18 22 21 / 0);
+  --on-scrim: #fbfcfb;
+  --backdrop: light-dark(rgb(23 32 30 / 0.28), rgb(0 0 0 / 0.55));
+  --shadow-color: light-dark(rgb(23 32 30 / 0.16), rgb(0 0 0 / 0.5));
+  --shadow: 0 16px 40px var(--shadow-color), 0 2px 8px var(--shadow-color);
+
+  /* 点阵 */
+  --dot: var(--text);
+  --dot-soft: color-mix(in srgb, var(--text) 46%, var(--bg));
+  --dot-faint: color-mix(in srgb, var(--text) 20%, var(--bg));
+  --dot-ring: color-mix(in srgb, var(--on-mark) 70%, transparent);
+
+  --font: system-ui, 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  --fs-title: 40px;
+  --fs-head: 20px;
+  --fs-lead: 16px;
+  --fs-body: 14px;
+  --fs-aux: 12px;
+
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+
+  --r-control: 8px;
+  --r-cover: 6px;
+  --r-float: 20px;
+
+  --t-swipe: 160ms;
+  --t-page: 220ms;
+  --t-dock: 280ms;
+  --t-detail: 320ms;
+  --t-dots: 600ms;
+  --ease: cubic-bezier(0.22, 0.72, 0.18, 1);
+
+  --page-x: 48px;
+  --page-bottom: 144px;
+
+  --z-dock: 40;
+  --z-detail: 30;
+  --z-pop: 50;
+  --z-toast: 60;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+@media (max-width: 1180px) {
+  :root {
+    --page-x: 32px;
+  }
+}

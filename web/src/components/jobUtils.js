@@ -1,0 +1,75 @@
+// 任务中心与任务面板共用：时间、对象信息、暂停原因、预计剩余时间。
+
+export const ITEM_STATUS = { pending: '等待', running: '进行中', done: '成功', skipped: '跳过', failed: '失败', canceled: '已取消' };
+
+export const ACTIVE = ['running', 'queued', 'paused'];
+export const isJobConnected = (job, owners) => Boolean(owners.find((a) => a.id === job.account_id)?.connected);
+
+/** 结果未知的写操作：后端拒绝重试，须人工核对 */
+export const isUnknown = (item) => item.status === 'failed' && item.retryable === false;
+
+const USER_TYPES = ['unfollow', 'follow', 'remove-follower', 'scan'];
+export const isUserType = (type) => USER_TYPES.includes(type);
+
+const pad = (n) => String(n).padStart(2, '0');
+
+/** 当天只显示时刻，其余带日期 */
+export function formatTime(t) {
+  if (!t) return '';
+  const d = new Date(t * 1000);
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (d.toDateString() === new Date().toDateString()) return time;
+  const year = d.getFullYear() === new Date().getFullYear() ? '' : `${d.getFullYear()}-`;
+  return `${year}${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${time}`;
+}
+
+const KINDS = { following: '关注', follower: '粉丝', work: '作品', like: '点赞', collect: '收藏', watchlater: '稍后再看', all: '全部列表' };
+
+/** 一条结果对应的对象：名称、图片、抖音链接 */
+export function describe(job, item, found) {
+  const id = item.target_id;
+  const snap = item.snapshot?.user ?? item.snapshot ?? {};
+  const info = { ...found, ...snap };
+  const video = `https://www.douyin.com/video/${encodeURIComponent(id)}`;
+  if (job.type === 'sync') return { name: id.split(',').map((k) => KINDS[k] ?? k).join('、'), image: '' };
+  if (job.type.startsWith('folder-')) {
+    return { name: info.name ?? job.params?.name ?? `收藏夹 ${id}`, image: '', url: 'https://www.douyin.com/user/self?showTab=favorite_collection' };
+  }
+  if (isUserType(job.type)) {
+    return { user: true, name: info.nickname || id, image: info.avatar ?? '', url: `https://www.douyin.com/user/${encodeURIComponent(id)}` };
+  }
+  return { name: info.title || `作品 ${id}`, image: info.cover ?? '', url: video };
+}
+
+/** 暂停原因。后端只给文字说明与冷却时间，按文字归类。 */
+export function pauseReason(job, now, connected) {
+  if (job.status !== 'paused') return null;
+  const message = job.message ?? '';
+  const cooling = job.resume_at > now;
+  if (cooling) {
+    const auto = !message.startsWith('已暂停');
+    return { kind: 'cooldown', title: `冷却到 ${formatTime(job.resume_at)}`, detail: auto ? `${message}，到时自动继续` : '到时后可手动继续', cooling };
+  }
+  if (/结果未知/.test(message)) return { kind: 'unknown', title: '有操作结果未知', detail: '请在抖音核对标记为“结果未知”的条目' };
+  if (/人工验证|验证码/.test(message)) {
+    const detail = connected ? '验证已完成，可以继续' : '在弹出的浏览器窗口中完成验证，完成后自动恢复连接';
+    return { kind: 'captcha', title: '触发验证码', detail };
+  }
+  if (/登录/.test(message)) return { kind: 'login', title: '登录失效', detail: message };
+  if (/封禁/.test(message)) return { kind: 'banned', title: '账号被封禁', detail: message };
+  if (/每日/.test(message)) return { kind: 'daily', title: '达到每日上限', detail: message, settings: true };
+  if (/受限|频繁|限流|限制|太快/.test(message)) return { kind: 'limited', title: '操作受限', detail: message };
+  if (!connected) return { kind: 'disconnected', title: '账号未连接', detail: message };
+  return { kind: 'manual', title: message || '已暂停', detail: '' };
+}
+
+/** 按最近完成条目的实际间隔估算；样本不足返回 null。超过 5 分钟的间隔视为中途暂停，不计入。 */
+export function remaining(job, items) {
+  if (job.status !== 'running' || !items) return null;
+  const times = items.filter((i) => i.done_at && i.status !== 'canceled').map((i) => i.done_at).sort((a, b) => a - b).slice(-20);
+  const gaps = times.slice(1).map((t, i) => t - times[i]).filter((g) => g <= 300);
+  const spent = gaps.reduce((sum, g) => sum + g, 0);
+  const left = job.total - job.done - job.failed;
+  if (gaps.length < 4 || spent <= 0 || left <= 0) return null;
+  return (spent / gaps.length) * left;
+}

@@ -1,0 +1,232 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {openDb} from './db.js';
+import {createQueue} from './jobs.js';
+import {match,protectionReason,registerClean} from './clean.js';
+
+const DAY=86400, now=1700000000;
+const cases=[
+  ['bio',{signature:'简介写了男生勿扰'},{signature:'男装分享，欢迎关注'}],
+  ['zero',{aweme_count:0},{aweme_count:null}],
+  ['inactive',{aweme_count:1,last_post_at:now-90*DAY-1},{aweme_count:1,last_post_at:now-90*DAY}],
+  ['muted',{muted:1},{muted:null}],
+  ['canceled',{canceled:true},{canceled:false}],
+  ['banned',{banned:1},{banned:0}],
+  ['notFollowingBack',{follower_status:0},{follower_status:null,mutual:false}],
+  ['private',{secret:true},{secret:false}],
+  ['business',{commerce:true},{verify:'个人认证'}],
+  ['lowFollowers',{follower_count:99},{follower_count:100}],
+  ['keyword',{nickname:'虚构猫猫'},{signature:'普通简介'}],
+];
+for (const [key,hit,miss] of cases) test('独立条件：'+key,()=>{
+  const args={conditions:[key],customKeywords:['猫猫'],now};
+  assert.equal(match(hit,args).length,1); assert.deepEqual(match(miss,args),[]);
+});
+test('任一、同时、关键词及条件边界',()=>{
+  const opts={conditions:['keyword','private'],customKeywords:['demo7']};
+  assert.equal(match({nickname:'Demo-7'},opts).length,1);
+  assert.equal(match({nickname:'Demo-7'},{...opts,mode:'all'}).length,0);
+  assert.equal(match({nickname:'Demo-7',secret:1},{...opts,mode:'all'}).length,2);
+  assert.equal(match({aweme_count:0,last_post_at:now-120*DAY},{conditions:['inactive'],now}).length,0);
+  assert.equal(match({enterprise:true},['business']).length,1);
+  assert.equal(match({follower_count:null},['lowFollowers']).length,0);
+  assert.throws(()=>match({}, {conditions:['keyword'],customKeywords:['长'.repeat(65)]}));
+  assert.throws(()=>match({}, {conditions:['无此条件']}));
+});
+
+function fixture(t,params,req) {
+  const db=openDb(':memory:'); t.after(()=>db.close());
+  db.accounts.put({id:'a',mode:'profile',sec_uid:'owner-a'}); db.accounts.put({id:'b',mode:'profile',sec_uid:'owner-b'});
+  db.users.put({sec_uid:'u',nickname:'虚构',signature:'男生勿扰'});
+  db.user_rel.put({account_id:'a',kind:'following',sec_uid:'u',mutual:0,follower_status:0});
+  const seen=[],calls=[],pace=[],checks=[];
+  const ctx={db,params,account:'a',jobId:'j',state:{},demo:true,checkpoint(){},
+    session:async()=>({isDemo:true,request:async(method,path,data)=>{if(path==='/user/profile/self/'){checks.push(ctx.account);return {status_code:0,user:{sec_uid:ctx.owner??'owner-'+ctx.account}};} calls.push(path);return req(method,path,data);}}),
+    pace:async k=>{pace.push(k);}, saveSnapshot(v){this.snapshot=v;},emit:(type,payload)=>seen.push({type,payload})};
+  let handler;
+  registerClean({register:(type,h)=>{assert.equal(type,'scan');handler=h;}});
+  return {ctx,db,calls,seen,pace,checks,handler,run:()=>handler.run(ctx,{target_id:'u'})};
+}
+test('保护以账号为单位，互关可关闭，但白名单无法关闭',async t=>{
+  const f=fixture(t,{conditions:['bio']},()=>assert.fail('受保护项不应访问资料'));
+  f.db.user_rel.put({account_id:'a',kind:'following',sec_uid:'u',mutual:1});
+  assert.equal((await f.run()).status,'skipped'); assert.equal(f.seen.length,0);
+  assert.equal(protectionReason(f.db,'a','u',{protectMutual:false}),null);
+  f.db.whitelist.set('a','u',true); f.db.whitelist.set('b','u',true);
+  assert.equal(protectionReason(f.db,'a','u',{protectMutual:false}),'白名单保护');
+  f.db.whitelist.set('a','u',false);
+  assert.equal(protectionReason(f.db,'a','u',{protectMutual:false}),null);
+  assert.equal(protectionReason(f.db,'b','u',{protectMutual:false}),'白名单保护');
+});
+test('主页计数优先，低龄置顶不代表停更；同一资料24小时内不重复读取',async t=>{
+  const t0=Math.floor(Date.now()/1000);
+  const f=fixture(t,{conditions:['zero','inactive']},(_m,path)=>{
+    if(path==='/user/profile/other/')return {status_code:0,user:{sec_uid:'u',uid:'1',aweme_count:3}};
+    return {status_code:0,has_more:0,aweme_list:[
+      {aweme_id:'pinned',create_time:t0-190*DAY},{aweme_id:'recent',create_time:t0-DAY},
+    ]};
+  });
+  f.db.users.put({sec_uid:'u',aweme_count:0});
+  assert.equal((await f.run()).snapshot.status,'clear'); assert.equal(f.db.users.get('u').last_post_at,t0-DAY);
+  assert.equal(f.db.users.get('u').aweme_count,3); assert.equal(f.seen.length,0);
+  assert.equal((await f.run()).snapshot.status,'clear'); assert.equal(f.calls.length,2);
+  assert.deepEqual(f.checks,['a','a','a','a']); assert.deepEqual(f.pace,['detail','detail']);
+});
+test('列表说有作品，资料确认零，且不再取作品页',async t=>{
+  const f=fixture(t,{conditions:['zero','inactive']},()=>({status_code:0,user:{sec_uid:'u',aweme_count:0}}));
+  f.db.users.put({sec_uid:'u',aweme_count:67});
+  const result=await f.run(); assert.deepEqual(result.snapshot.reasons,['没有发布过作品']);
+  assert.equal(f.calls.length,1); assert.deepEqual(f.seen[0].payload.reasons,['没有发布过作品']);
+  assert.equal(f.seen[0].payload.account_id,'a'); assert.equal(f.seen[0].payload.job_id,'j');
+});
+test('请求失败即使本地条件匹配也单列未知，限制与取消保持原样',async t=>{
+  const f=fixture(t,{conditions:['bio','zero']},()=>({status_code:123}));
+  const r=await f.run(); assert.equal(r.status,'failed'); assert.equal(r.snapshot.status,'unknown'); assert.equal(f.seen.length,0);
+  const limited=fixture(t,{conditions:['zero']},()=>({status_code:3009007}));
+  await assert.rejects(limited.run(),{kind:'limited'});
+  const stop=Symbol('stop'); limited.ctx.pace=async()=>{throw stop;};
+  await assert.rejects(limited.run(), e=>e===stop);
+});
+test('资料返回注销或封禁仅判对应条件；不将计数缺失当作零',async t=>{
+  for (const [code,reason] of [[3170,'账号已注销'],[9,'账号被封禁']]) {
+    const f=fixture(t,{conditions:['canceled','banned','zero']},()=>({status_code:code}));
+    assert.deepEqual((await f.run()).snapshot.reasons,[reason]); assert.equal(f.calls.length,1);
+  }
+  const f=fixture(t,{conditions:['zero']},()=>({status_code:0,user:{sec_uid:'u'}}));
+  assert.equal((await f.run()).snapshot.status,'unknown'); assert.equal(f.seen.length,0);
+});
+test('资料请求在途加入白名单，不发命中事件',async t=>{
+  const f=fixture(t,{conditions:['zero']},()=>{
+    f.db.whitelist.set('a','u',true); return {status_code:0,user:{sec_uid:'u',aweme_count:0}};
+  });
+  assert.equal((await f.run()).status,'skipped'); assert.equal(f.seen.length,0);
+});
+
+test('同一用户对不同账号可见的作品不同，不能借用另一账号的扫描缓存',async t=>{
+  const t0=Math.floor(Date.now()/1000);
+  let account='a';
+  const f=fixture(t,{conditions:['zero','inactive']},(_m,path)=>{
+    if(path==='/user/profile/other/')return {status_code:0,user:{sec_uid:'u',aweme_count:account==='a'?3:0}};
+    return {status_code:0,has_more:0,aweme_list:[{aweme_id:'p',create_time:t0-200*DAY}]};
+  });
+  assert.deepEqual((await f.run()).snapshot.reasons,['长期未更新']);
+  f.db.user_rel.put({account_id:'b',kind:'following',sec_uid:'u',mutual:0});
+  f.ctx.account=account='b'; assert.deepEqual((await f.run()).snapshot.reasons,['没有发布过作品']);
+  assert.equal(f.calls.length,3);
+  f.ctx.account=account='a'; assert.deepEqual((await f.run()).snapshot.reasons,['长期未更新']);
+  assert.equal(f.calls.length,3);
+});
+
+test('账户级封禁不能被当成目标账号封禁命中',async t=>{
+  const f=fixture(t,{conditions:['banned']},()=>{throw Object.assign(Error('账户已受限'),{kind:'banned'});});
+  await assert.rejects(f.run(),{kind:'banned'}); assert.equal(f.seen.length,0);
+});
+
+test('已注销不屏蔽本次关注列表上独立成立的条件',async t=>{
+  const f=fixture(t,{conditions:['canceled','bio'],mode:'all'},()=>({status_code:3170}));
+  assert.deepEqual((await f.run()).snapshot.reasons,['账号已注销','性别对立言论']);
+});
+
+test('扫描批末核验覆盖不足20人的末批；中途切号不写资料、关系、作品或命中，恢复从新身份开始',async t=>{
+  const f=fixture(t,{conditions:['zero','inactive']},(_m,path,data)=>{
+    const k=data.query.sec_user_id;
+    if(path==='/user/profile/other/') return {status_code:0,user:{sec_uid:k,aweme_count:k==='u'?0:2}};
+    f.ctx.owner='owner-b';
+    return {status_code:0,has_more:0,aweme_list:[{aweme_id:'p',create_time:100}]};
+  });
+  f.db.jobs.put({id:'j',account_id:'a',type:'scan',status:'running',created_at:1});
+  f.db.users.put({sec_uid:'v'});f.db.user_rel.put({account_id:'a',kind:'following',sec_uid:'v'});
+  f.db.job_items.put({job_id:'j',target_id:'v',status:'pending'});
+  await assert.rejects(f.run(),{kind:'login'});
+  const checkpoint=()=>{assert.equal(f.seen.length,0);assert.equal(f.ctx.snapshot,undefined);
+    for(const k of ['u','v']){assert.equal(f.db.users.get(k).checked_at,null);assert.equal(f.db.users.get(k).last_post_at,null);assert.equal(f.db.user_rel.get('a','following',k).profile_checked_at,undefined);}};
+  checkpoint();const requests=f.calls.length;
+  await assert.rejects(f.handler.run({...f.ctx},{target_id:'u'}),{kind:'login'});checkpoint();assert.equal(f.calls.length,requests);
+});
+test('每批最多20人；身份切换不影响前一批已经验证的命中',async t=>{
+  const f=fixture(t,{conditions:['zero']},(_m,_p,data)=>({status_code:0,user:{sec_uid:data.query.sec_user_id,aweme_count:0}}));
+  f.db.jobs.put({id:'j',account_id:'a',type:'scan',status:'running',created_at:1});
+  const ids=['u',...Array.from({length:20},(_,i)=>'v'+i)];
+  for(const k of ids.slice(1)){f.db.users.put({sec_uid:k});f.db.user_rel.put({account_id:'a',kind:'following',sec_uid:k});f.db.job_items.put({job_id:'j',target_id:k,status:'pending'});}
+  for(const k of ids.slice(0,20)){await f.handler.run(f.ctx,{target_id:k});if(k!=='u') f.db.job_items.put({job_id:'j',target_id:k,status:'done'});}
+  assert.equal(f.calls.length,20);assert.equal(f.checks.length,2);assert.deepEqual(f.pace,Array(20).fill('detail'));assert.equal(f.seen.length,20);
+  f.ctx.owner='owner-b';await assert.rejects(f.handler.run(f.ctx,{target_id:ids[20]}),{kind:'login'});
+  assert.equal(f.seen.length,20);assert.equal(f.db.users.get(ids[20]).checked_at,null);
+});
+test('封禁和禁言证据过期后恢复；新资料缺字段不抹掉关注列表的简介和企业认证',async t=>{
+  let pass=0;
+  const f=fixture(t,{conditions:['banned','muted','zero','business','bio']},()=>{
+    if(!pass)return {status_code:9};
+    if(pass===1)return {status_code:0,user:{sec_uid:'u',aweme_count:3,ban_user_functions:['publish']}};
+    return {status_code:0,user:{sec_uid:'u',aweme_count:3}};
+  });
+  f.db.users.put({sec_uid:'u',enterprise:true,verify:'企业'});
+  const expire=()=>f.db.user_rel.put({account_id:'a',kind:'following',sec_uid:'u',profile_checked_at:Math.floor(Date.now()/1000)-DAY});
+  assert.ok((await f.run()).snapshot.reasons.includes('账号被封禁'));
+  pass++;expire();assert.deepEqual((await f.run()).snapshot.reasons,['疑似被禁言','企业或营销号','性别对立言论']);
+  pass++;expire();assert.deepEqual((await f.run()).snapshot.reasons,['企业或营销号','性别对立言论']);assert.equal(f.calls.length,3);
+  assert.ok(!f.db.users.get('u').banned && !f.db.users.get('u').muted);
+});
+test('建任务时冻结生效词库；不论暂停恢复或设置变更都沿用原值，显式空库优先',async t=>{
+  const f=fixture(t,{conditions:['bio']},()=>assert.fail());
+  f.db.settings.set('keywords',['保存的词']); const frozen=f.handler.freezeParams(f.ctx.params,f.db);
+  f.db.settings.set('keywords',['普通简介']);assert.deepEqual(frozen.keywords,['保存的词']);
+  f.db.users.put({sec_uid:'u',signature:'普通简介'});f.ctx.params={...frozen,scanPosts:false};assert.equal((await f.run()).snapshot.status,'clear');
+  assert.deepEqual(f.handler.freezeParams({conditions:['bio'],keywords:[]},f.db).keywords,[]);
+});
+
+test('队列在首次调度前即持久化词库，而非进入prepare后才获取',async t=>{
+  const db=openDb(':memory:');t.after(()=>db.close());db.accounts.put({id:'test',mode:'profile'});
+  const q=createQueue({db,demo:true,getSession:()=>assert.fail('暂停后无需访问会话')});registerClean(q);
+  db.settings.set('keywords',['词库一']);const j=q.create({type:'scan',account:'test',params:{conditions:['bio']}});
+  q.pause(j.id);db.settings.set('keywords',['词库二']);
+  assert.deepEqual(db.jobs.get(j.id).params.keywords,['词库一']);assert.deepEqual(q.get(j.id).params.keywords,['词库一']);
+  await q.close();
+});
+
+test('性别对立：昵称简介已命中不读作品；否则读近期标题并给出证据，24 小时内复用',async t=>{
+  const titles=['男人都是垃圾系列','普信男又来了','今天吃火锅'];
+  const f=fixture(t,{conditions:['bio']},(_m,path)=>{assert.match(path,/aweme\/post/);
+    return {status_code:0,has_more:0,aweme_list:titles.map((desc,i)=>({aweme_id:'p'+i,create_time:now,desc}))};});
+  let out=await f.run();
+  assert.equal(f.calls.length,0);assert.deepEqual(out.snapshot.evidence,[{code:'bio',reason:'性别对立言论',quotes:[{source:'signature',text:'男生勿扰',matched:['男生勿扰']}]}]);
+  f.db.users.put({sec_uid:'u',signature:'普通简介'});
+  out=await f.run();
+  assert.equal(f.calls.length,1);assert.deepEqual(out.snapshot.reasons,['性别对立言论']);
+  const {quotes}=out.snapshot.evidence[0];
+  assert.deepEqual(quotes.map(q=>q.text).sort(),titles.slice(0,2).sort());assert.ok(quotes.every(q=>q.source==='post'&&q.created_at===now));
+  assert.deepEqual(f.seen.at(-1).payload.evidence,out.snapshot.evidence);
+  await f.run();assert.equal(f.calls.length,1);
+  f.ctx.params={conditions:['bio'],scanPosts:false};
+  assert.equal((await f.handler.run({...f.ctx},{target_id:'u'})).snapshot.status,'clear');
+});
+
+test('每个命中原因都附直接依据：最后作品取最新而非置顶，数值与原文如实给出',async t=>{
+  const at=d=>Math.floor(Date.now()/1000)-d*DAY;
+  const f=fixture(t,{conditions:['inactive','lowFollowers','business','keyword','notFollowingBack'],customKeywords:['代购']},(_m,path)=>{
+    assert.match(path,/aweme\/post/);
+    return {status_code:0,has_more:0,aweme_list:[{aweme_id:'top',create_time:at(400),desc:'置顶'},{aweme_id:'last',create_time:at(120),desc:'最后一条'},{aweme_id:'old',create_time:at(200),desc:'更早'}]};});
+  f.db.users.put({sec_uid:'u',nickname:'海外代购小铺',signature:'日常',follower_count:36,enterprise:true,verify:'某某公司',commerce:true});
+  const {evidence,reasons}=(await f.run()).snapshot,by=Object.fromEntries(evidence.map(e=>[e.code,e]));
+  assert.deepEqual(evidence.map(e=>e.reason),reasons);assert.equal(evidence.length,5);
+  assert.equal(by.inactive.days,120);assert.equal(by.inactive.last_post.aweme_id,'last');assert.equal(by.inactive.last_post.title,'最后一条');
+  assert.equal(by.lowFollowers.follower_count,36);assert.equal(by.lowFollowers.threshold,100);
+  assert.equal(by.business.verify,'某某公司');assert.equal(by.business.commerce,true);
+  assert.deepEqual(by.keyword.quotes,[{source:'nickname',text:'海外代购小铺',matched:['代购']}]);
+  assert.ok(by.notFollowingBack.detail);
+  await f.run();assert.equal(f.calls.length,1,'24 小时内复用最后作品');
+});
+
+test('过期标题、已确认没有作品的旧标题都不能作为依据',async t=>{
+  const f=fixture(t,{conditions:['bio','zero']},(_m,path)=>{assert.match(path,/profile/);return {status_code:0,user:{sec_uid:'u',aweme_count:0}};});
+  f.db.users.put({sec_uid:'u',signature:'日常'});
+  f.db.user_rel.put({account_id:'a',kind:'following',sec_uid:'u',works_checked_at:Math.floor(Date.now()/1000)-2*DAY,
+    recent_posts:[{aweme_id:'1',title:'男人都是垃圾',created_at:1},{aweme_id:'2',title:'普信男又来了',created_at:1}]});
+  assert.deepEqual((await f.run()).snapshot.reasons,['没有发布过作品']);
+});
+
+test('同一作品重复返回只算一条依据',async t=>{
+  const f=fixture(t,{conditions:['bio']},()=>({status_code:0,has_more:0,aweme_list:[1,2].map(()=>({aweme_id:'101',create_time:now,desc:'男人都是垃圾系列'}))}));
+  f.db.users.put({sec_uid:'u',signature:'日常'});
+  assert.equal((await f.run()).snapshot.status,'clear');
+});

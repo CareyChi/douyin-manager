@@ -1,0 +1,174 @@
+// 识别排斥男性、性别对立的言论。不按固定短语比对，而是看“指向男性”与“排斥、贬低”两类意思
+// 是否在同一句里靠近出现，再把昵称、简介、近期作品标题的信号累加打分。纯函数，前后端共用。
+
+const THRESHOLD = { low: 4.5, standard: 3, high: 1.5 };
+
+// —— 还原规避写法 ——
+const BAN = /[🚫❌⛔🈲🙅✖🚷📵]/u;
+const VARIANT = { 關: '关', 擾: '扰', 絕: '绝', 來: '来', 滾: '滚', 別: '别', 請: '请', 評: '评', 論: '论', 進: '进', 見: '见', 權: '权', 惡: '恶',
+  噁: '恶', 髒: '脏', 賤: '贱', 爛: '烂', 國: '国', 給: '给', 歡: '欢', 遠: '远', 離: '离', 許: '许', 準: '准', 讓: '让', 專: '专', 屬: '属',
+  '♂': '男', 滴: '的', の: '的', 莂: '别', 莪: '我', 圞: '关', 洣: '迷', 忽: '勿', 匆: '勿' };
+const PINYIN = [[/nan(?=的|生|人|粉|性|士|de|sheng|ren|fen|xing)/g, '男'], [/(?<=男)(sheng|s(?![a-z]))/g, '生'], [/(?<=男)(ren|r(?![a-z]))/g, '人'],
+  [/(?<=男)(de|d(?![a-z]))/g, '的'], [/(?<=男)(fen|f(?![a-z]))/g, '粉'], [/wu(?=扰|rao)/g, '勿'], [/(?<=勿)rao/g, '扰'], [/bie(?=关|来|加|看|guan)/g, '别'],
+  [/guan(?=注|zhu)/g, '关'], [/(?<=关)zhu/g, '注'], [/\bgun\b/g, '滚']];
+// 南的勿扰、楠生止步：只有后面接“的、生”等字时才当作“男”。
+const HOMOPHONE = /[南楠喃腩](?=的|生|性|粉|士|人[勿别滚])/g;
+
+/** 还原后的文本，以及每个字在原文中的位置 */
+function restore(raw) {
+  const text = String(raw ?? '');
+  const chars = [];
+  let at = 0;
+  for (const ch of text) {
+    const from = at;
+    at += ch.length;
+    if (BAN.test(ch)) chars.push({ c: '禁', from, to: at, ban: true });
+    else if (/[\p{L}\p{N}♂]/u.test(ch) && !/[\u{10000}-\u{10ffff}]/u.test(ch.normalize('NFKC'))) for (const c of (VARIANT[ch] ?? ch).normalize('NFKC').toLowerCase()) chars.push({ c: VARIANT[c] ?? c, from, to: at });
+    else if (/[\s\p{P}\p{S}\p{L}]/u.test(ch) && chars.length && chars.at(-1).c !== '|') chars.push({ c: '|', from, to: at });
+  }
+  // 逐字夹符号（男.的.勿.扰）去掉分隔；正常标点保留为句子边界。
+  const out = [];
+  for (let i = 0; i < chars.length; i++) {
+    if (chars[i].c !== '|') { out.push(chars[i]); continue; }
+    const alone = j => chars[j] && chars[j].c !== '|' && (!chars[j - 1] || chars[j - 1].c === '|') && (!chars[j + 1] || chars[j + 1].c === '|');
+    if (alone(i - 1) && chars[i + 1] || alone(i + 1) && chars[i - 1] || chars[i - 1]?.ban || chars[i + 1]?.ban) continue;
+    out.push(chars[i]);
+  }
+  let s = out.map(x => x.c).join('');
+  for (const [re, to] of PINYIN) {
+    for (const m of [...s.matchAll(re)].reverse()) {
+      out.splice(m.index, m[0].length, { c: to, from: out[m.index].from, to: out[m.index + m[0].length - 1].to });
+      s = s.slice(0, m.index) + to + s.slice(m.index + m[0].length);
+    }
+  }
+  s = s.replace(HOMOPHONE, '男');
+  return { s, slice: (a, b) => text.slice(out[a].from, out[b - 1].to) };
+}
+
+// —— 意思分组 ——
+// 指向男性群体；排除男装、男友、男女、男主等无关用法。
+const MALE = '(?:(?<![渣猛暖型宅帅美前])(?:直|臭|死|狗|老|小|所有|一切)?男(?!装|鞋|科|裤|款|表|包|朋|友|主|配|二|一|三|号|女|孩|宝|神|篮|足|排|团|单|双|高|低音|中音|声|频|模|闺|票|家|方|装|妆|香|士?(?:西|衬|护|理|发|养|健|服))(?:的|生|人|士|性|粉|宾|网友|同胞|孩子)?们?|蝻(?:的|人|生)?|雄性|公的(?!是|司|开|平)|老爷们)';
+const ACT = '(?:关注?|扰|打扰|进|入|看|加|私信?|粉|互动|评论?|来|刷|点赞|靠近|接近|碰|沾|联系|聊|撩|凑|围观|留言|搭讪|说话|出现|问|发|点)';
+const NO = '(?:勿|莫|别|禁止?|不要|不许|不准|不得|不能|不可以?|不给|不让|不用|不必|严禁|请勿|谢绝|拒绝?)';
+// 本身就表示驱赶、拒绝的说法
+const AWAY = '(?:勿扰|勿进|勿关|勿来|滚|爬开|爬远|走开|死开|远离|离我远|绕道|绕行|绕路|绕开|止步|免进|退散|退退退|退下|退出|屏蔽|拉黑|黑名单|踢了?|不欢迎|不接待|不收|不加|不回复?|不理|不通过|不互关|不回关|一律删|秒删|抵制|讨厌|反感|厌恶|回避|闭嘴|闭麦|禁入|谢绝|拒绝?|禁(?!欲|忌|毒|止吸)|达咩|no)';
+const VILE = '(?:垃圾|恶心|下头|普信|普却|油腻|猥琐|低贱|下贱|犯贱|贱|烂|废物|废柴|愚蠢|蠢|丑陋|丑|臭|该死|去死|死绝|死光|没一个好|没有?好东西|没有?一个好|不是好?东西|不是人|不配|骗子|肮脏|脏|有毒|祸害|癌|蛆|畜生|畜牲|畜|阉|绝种|灭绝|绝后|劣等|劣质|劣根|自恋|巨婴|爹味|恶臭|恶毒|自私|虚伪|没用|无能|不可信|信不过|靠不住|多余|寄生|吸血|管不住|下半身|原罪|基因缺陷|低等|不如狗)';
+const ALL = '(?:都|全|没一个|所有|一切|任何|天下|就是|果然|永远|本质|普遍|这个性别|这种生物|这个物种)';
+const FEMALE = '(?:女(?!装|鞋|包|裤|款|友|朋|儿|婿|主|配|科)(?:的|生|性|孩子?|粉|士|人)?|姐妹|集美|姬美|姐姐)';
+const ONLY = '(?:仅限?|只(?:限|给|对|让|收|欢迎|接受|允许|想给|和|跟|加|回|想)?|限|专属|专供|only)';
+// “不讨厌”“别拉黑”是反过来的意思；“不要忘记关注”是邀请。
+const NOT = '(?<!不|没|不是|并非|别|不要)';
+const GAP = '(?:(?!忘|错过|客气|害羞|犹豫|吝啬)[^|]){0,3}?';
+const near = (a, b, n) => `${a}[^|]{0,${n}}?${b}|${b}[^|]{0,${n}}?${a}`;
+
+// [分值, 表达式, 信号类别]；同类信号重复出现不无限累加。
+const SIGNALS = [
+  [3, `${MALE}[^|]{0,5}?${NO}${GAP}${ACT}`, 'exclude'],
+  [3, `${NO}[^|]{0,2}?${ACT}[^|]{0,2}?${MALE}`, 'exclude'],
+  [3, near(MALE, NOT + AWAY, 4), 'exclude'],
+  [3, `${MALE}[^|]{0,2}?${ACT}[^|]{0,5}?${NOT}${AWAY}`, 'exclude'],
+  [3, `(?:不|没)(?:想|愿意?|喜欢|需要|接受|约|撩|聊|看|关注|关|加|回|要)[^|]{0,3}?(?:任何|所有|一切)?${MALE}(?!的(?!$|[|]))`, 'exclude'],
+  [3, `${ONLY}[^|]{0,3}?${FEMALE}[^|]{0,4}?(?:可见|能看|可看|看|关注?|进|加|粉|互动|交流|聊|来|联系|私信?)`, 'female-only'],
+  [2, `${FEMALE}(?:专属|专区|限定|only|互助|空间)`, 'female-only'],
+  [3, near(MALE, NOT + VILE, 3), 'insult'],
+  [1.5, near(ALL, `${MALE}[^|]{0,6}?(?:死|坏|渣|骗|脏|狗|猪|一样|德行|德性|嘴脸)`, 3), 'insult'],
+  [3, '蝻|(?<![中韩美英法德俄泰外全各本我])国男(?!篮|足|排|团|装|孩|生|人|子|士|性)|普信男|下头男|直男癌|屌癌|[吊屌]子(?:都|们)|龟男|恨男|媚男|男(?:人|的)?(?:至|致)死|男(?:人|的)?(?:都|全)(?:该|得|去)?死', 'slur'],
+  [2, '婚驴|女奴|驴子?(?:叫|婚)|雌堕|娇妻(?:文学|癌|病)|精神男人|皇汉男|孝男|男宝妈|扶弟|(?<!讨)厌男', 'slur'],
+  [1.5, '男凝|凝男|凝视(?:女|我)|服美役|女本位|父权|男权|雄竞|爹味|爹系|有毒的?男|姐姐妹妹站起来|去性缘|性缘脑|不婚不育|反婚|反育|恐婚恐育|冠姓权|随母姓', 'topic'],
+  [1, '雌竞|娇妻|女权|女性主义|女性觉醒|女性力量|独立女性|大女主|婚姻是|彩礼(?:是|不)|厌女|重男轻女|girlshelpgirls|女性互助|清醒女|智者不入爱河|搞钱不搞男', 'topic'],
+].map(([score, source, kind]) => ({ score, kind, re: new RegExp(source, 'gu') }));
+
+// 说的是反对此类言论，不是持有此类立场。
+const OPPOSING = /(?:反对?|抵制|拒绝|远离|讨厌|厌恶|打击|滚|怼|揭露|痛恨|不是)[^|]{0,4}(?:女权|女拳|拳师|仙女|厌男|男女对立|性别对立)|(?:女权|女拳|拳师|拳法|小仙女)[^|]{0,3}(?:勿|别|滚|止步|退散|绕道|远离|恶心|禁)/u;
+
+// 昵称里单独的“普信男”“油腻男”多为自嘲。
+const SELF = new RegExp(`^${VILE}?(?:普信|下头|直)?男(?:人|生|孩)?癌?$`, 'u');
+
+// 整句在否定：“从没觉得男人都是垃圾”“没有拒绝男生的意思”。
+const DENY = /(?:不|没有?|从没|从不)(?:是|会|想|曾|任何)?(?:觉得|认为|歧视|讨厌|反感|厌恶|排斥|拒绝|抵制|针对)|(?:不是|并非|没有)(?:所有|一切|说)|(?:不要|别|勿)(?:再|总|老)?(?:歧视|讨厌|反感|厌恶|排斥|针对|仇视|攻击)/u;
+// 否定看法时，后面的“去死”也是被否定的内容。
+const THINK = /(?:不|没有?|从没|从不)(?:会|想|曾)?(?:觉得|认为)/u;
+
+/** 一段文字里的信号，同一处文字只算一次，取分值最高的 */
+function signals(raw, name) {
+  const { s, slice } = restore(raw), found = [];
+  if (!s) return found;
+  // 只影响同一句：“反对女拳。男人都是垃圾”的后一句照常判断。
+  const segment = at => (s.slice(s.lastIndexOf('|', at) + 1, (s.indexOf('|', at) + 1 || s.length + 1) - 1));
+  const denied = at => { const t = segment(at); return DENY.test(t) && !/滚|勿扰|止步|拉黑|绕道|不欢迎/.test(t) && (THINK.test(t) || !t.includes('去死')); };
+  const opposing = at => OPPOSING.test(segment(at));
+  for (const { score, kind, re } of SIGNALS) {
+    for (const m of s.matchAll(re)) {
+      if (m[0] && !(kind !== 'topic' && denied(m.index)) && !(kind !== 'exclude' && opposing(m.index)) && !(name && kind !== 'exclude' && SELF.test(m[0]))) found.push({ score, kind, text: m[0], from: m.index, to: m.index + m[0].length });
+    }
+  }
+  const kept = [];
+  for (const x of found.sort((p, q) => q.score - p.score || q.to - q.from - (p.to - p.from))) {
+    if (!kept.some(k => x.from < k.to && k.from < x.to)) kept.push({ ...x, raw: slice(x.from, x.to) });
+  }
+  return kept;
+}
+/** 累加：相同说法只算一次；每类最强的一条计全分，其余减半，最多再加两条 */
+function total(list) {
+  const kinds = new Map();
+  for (const x of new Map(list.map(x => [x.text, x])).values()) kinds.set(x.kind, [...kinds.get(x.kind) ?? [], x.score]);
+  let score = 0;
+  for (const scores of kinds.values()) scores.sort((p, q) => q - p).slice(0, 3).forEach((n, i) => { score += i ? n / 2 : n; });
+  return score;
+}
+const raws = list => [...new Set(list.map(x => x.raw))];
+
+/** 单段文字的分值与命中的原文片段 */
+export function analyze(raw) {
+  const list = signals(raw);
+  return { score: total(list), matched: raws(list) };
+}
+
+/** 补充词：忽略大小写、符号与变体写法，字之间可夹一个字。返回各词命中的原文片段 */
+export function wordFinder(entries = []) {
+  const list = entries.map(word => ({ word, key: [...restore(word).s.replaceAll('|', '')] }));
+  return raw => {
+    // 符号一律忽略；三字以上的词，字间可再夹一个字。
+    const text = String(raw ?? ''), r = restore(text), found = [], at = [...r.s].flatMap((c, i) => c === '|' ? [] : i), s = at.map(i => r.s[i]);
+    for (const { word, key } of list) {
+      if (!key.length) { if (word && text.includes(word)) found.push(word); continue; }
+      const gap = key.length > 2 ? 2 : 1;
+      // starts[i]：匹配到当前字且落在位置 i 时的起点。逐字推进，耗时只与词长乘文本长成正比。
+      let starts = s.map((c, i) => c === key[0] ? i : -1);
+      for (const c of key.slice(1)) {
+        const next = new Array(starts.length).fill(-1);
+        for (let i = 1; i < next.length; i++) {
+          if (s[i] !== c) continue;
+          if (starts[i - 1] >= 0) next[i] = starts[i - 1];
+          else if (gap > 1 && i > 1 && starts[i - 2] >= 0) next[i] = starts[i - 2];
+        }
+        starts = next;
+      }
+      const end = starts.findIndex(v => v >= 0);
+      if (end >= 0) found.push(r.slice(at[starts[end]], at[end] + 1));
+    }
+    return found;
+  };
+}
+
+/** 综合昵称、简介与近期作品标题判断 */
+export function judge({ nickname, signature, titles = [] }, { sensitivity = 'standard', keywords = [], find = wordFinder(keywords) } = {}) {
+  if (!Object.hasOwn(THRESHOLD, sensitivity)) throw Error('灵敏度无效');
+  const parts = [['nickname', nickname], ['signature', signature]].map(([source, text]) =>
+    ({ source, text: text ?? '', list: signals(text, source === 'nickname'), own: find(text) }));
+  const said = parts.flatMap(p => p.list), own = parts.flatMap(p => p.own);
+  // 标题常是转述或讲故事，单条只计一半；至少两条命中才计入。
+  const posts = titles.map((title, index) => ({ title, index, own: find(title), ...analyze(title) })).filter(p => p.score >= 1 || p.own.length);
+  const fromPosts = posts.length < 2 ? 0 : Math.min(6, posts.reduce((n, p) => n + Math.min(3, p.score) / 2, 0));
+  const score = total(said) + fromPosts;
+  const byWord = own.length > 0 || posts.filter(p => p.own.length).length > 1, hit = byWord || score >= THRESHOLD[sensitivity];
+  // 至少列三条；靠多条标题累加才命中时，列到足以支持结论为止。
+  posts.sort((x, y) => (y.own.length > 0) - (x.own.length > 0) || y.score - x.score);
+  let shown = 0, sum = total(said);
+  while (shown < posts.length && (shown < 3 || hit && !byWord && sum < THRESHOLD[sensitivity])) sum += Math.min(3, posts[shown++].score) / 2;
+  const matched_posts = posts.slice(0, shown).map(p => ({ title: p.title, index: p.index, matched: [...new Set([...p.own, ...p.matched])] }));
+  // 每段命中的原文全文与片段，作为清理依据显示。
+  const quotes = parts.map(p => ({ source: p.source, text: p.text, matched: [...new Set([...p.own, ...raws(p.list)])] })).filter(p => p.matched.length);
+  return { hit, score, matched: [...new Set([...own, ...raws(said)])], matched_posts,
+    quotes: [...quotes, ...matched_posts.map(p => ({ source: 'post', text: p.title, index: p.index, matched: p.matched }))] };
+}

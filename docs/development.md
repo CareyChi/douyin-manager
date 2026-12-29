@@ -18,6 +18,7 @@
 server/  index.js 入口与路由   db.js 表与查询     browser.js 浏览器连接
          douyin.js 抖音接口    jobs.js 任务队列   sync.js 列表同步
          clean.js 清理条件
+         stance.js 性别对立言论识别（前后端共用）
 web/     src/styles/ 设计变量与动画   src/components/ 公共组件
          src/pages/ 页面              src/api.js 请求与 SSE
 ```
@@ -31,7 +32,7 @@ web/     src/styles/ 设计变量与动画   src/components/ 公共组件
 | 读取常用浏览器的 Cookie 文件 | 不采用。运行时文件被锁，内容有 App-Bound 加密 |
 | 无头浏览器 | 不可用，进入“验证码中间页” |
 | 连接常用 Chrome | **可用**，直接复用已有登录 |
-| 工具独立的有头 Chrome 配置 | 页面与公开接口**可用**，最小化启动也正常；扫码登录后的读取待核实 |
+| 工具独立的有头 Chrome 配置 | 页面与公开接口**可用**，最小化启动也正常；扫码登录、免扫码重启和全部读取已实测 |
 
 两种方式都支持，拿到浏览器连接后走同一套代码：
 
@@ -40,13 +41,15 @@ web/     src/styles/ 设计变量与动画   src/components/ 公共组件
 
 添加账号时始终默认“扫码登录”（独立配置）；“使用常用 Chrome”作为次要选项，选择后才显示开关的打开方法。界面写明：调试开关打开期间，经允许的本机程序可以控制整个 Chrome，不用时应关闭。
 
+重连：`DevToolsActivePort` 中的地址含浏览器随机标识，能连上即为同一浏览器，直接接入；连不上视为残留文件，重新启动。移除账号时删除其独立配置目录。
+
 登录判断：`/aweme/v1/web/user/profile/self/` 返回 `user.sec_uid` 为已登录，`status_code` 8 为未登录。
 
 Chrome 按各平台的标准安装位置查找，Windows 找不到时用 Edge，也可在设置中指定。以上实测都在 Windows x64 上进行，其他平台未实机验证。
 
 ## 3. 抖音接口
 
-所有请求都在抖音标签页内用 `fetch` 发出，签名参数由页面自己的脚本补上，不逆向、不伪造。公共参数：`device_platform=webapp&aid=6383&channel=channel_pc_web&pc_client_type=1&version_code=170400&version_name=17.4.0&platform=PC`。POST 用表单编码。页面刚打开时可能返回空响应，等待 1.5 秒重试，最多 3 次。
+所有请求都在抖音标签页内用 `fetch` 发出，签名参数由页面自己的脚本补上，不逆向、不伪造。公共参数：`device_platform=webapp&aid=6383&channel=channel_pc_web&pc_client_type=1&version_code=170400&version_name=17.4.0&platform=PC`。POST 用表单编码。每次请求前都要确认页面已加载完且安全脚本就绪（`window.bdms` 存在、页面自己已发出带 `a_bogus` 的请求）；实测在此之前写入会返回异常，随后登录失效。读取返回空响应时等待 1.5 秒重试，最多 3 次。
 
 ### 3.1 读取
 
@@ -58,7 +61,7 @@ Chrome 按各平台的标准安装位置查找，Windows 找不到时用 Edge，
 | 作品 | `GET /aweme/post/` | `sec_user_id, max_cursor, count` | 已实测 |
 | 点赞 | `GET /aweme/favorite/` | `sec_user_id, max_cursor, min_cursor=0, count` | 已实测 |
 | 收藏 | `POST /aweme/listcollection/` | `cursor, count`；返回 `invalid_item_count` | 已实测 |
-| 收藏夹 | `GET /collects/list/` | `cursor, count` | 已实测 |
+| 收藏夹 | `GET /collects/list/` | `cursor, count`；`status`：1 公开，0 私密 | 已实测 |
 | 收藏夹内作品 | `GET /collects/video/list/` | `collects_id, cursor, count` | 已实测 |
 | 稍后再看 | `GET /watchlater/list/` | `offset, list_type=0, operate_type=0` | 已实测 |
 | 关注 | `GET /user/following/list/` | `user_id, sec_user_id, count=20, is_top=1, source_type=1, max_time`；首页 `max_time=0`，之后取上页 `min_time`。**每页都用 `source_type=1`**，首页用 4 会使第 2 页与第 1 页完全重复。每页实际返回可能少于 20，合并数会少于资料页关注数（平台隐藏了部分用户） | 翻页到底已实测 |
@@ -77,7 +80,7 @@ Chrome 按各平台的标准安装位置查找，Windows 找不到时用 Edge，
 | 移动到收藏夹 | `/collects/video/move/` | 放在**查询串**，请求体为空：`item_ids` 重复传多个，`item_type=2, to_collects_id, collects_name, update_collects_sort=true` | 已实测 |
 | 新建收藏夹 | `/collects/maintain/` | 放在**查询串**：`version_code=230000, version_name=23.0.0, action=1, collects_name, secret`；返回 `collects_info.collects_id_str` | 已实测 |
 | 删除收藏夹 | 同上 | `action=2, collects_id` | 已实测 |
-| 收藏夹改名、改可见范围 | 同上 | `action=0, collects_id, collects_name, secret` | 改可见范围已实测；改名在测试账号上返回 3002184“操作失败”，请求与网页端脚本一致，照常发送并显示平台返回的原因 |
+| 收藏夹改名、改可见范围 | 同上 | `action=0, collects_id, collects_name, secret` | 公开改私密已实测；改名和私密改公开在刚新建的收藏夹上返回 3002184“操作失败”，请求与网页端脚本一致，照常发送并显示平台返回的原因 |
 | 移出稍后再看 | `/watchlater/remove/` | 请求体为 JSON 字符串，请求头仍用表单类型：`remove_item_ids` 数组，`remove_type=0` | 已实测 |
 | 批量删除作品、改可见范围 | `/aweme/delete/multi/` | `aweme_ids`，`action_type`：0 删除，1 公开，2 私密，3 好友可见 | 与网页端脚本一致；未实测，账号没有作品 |
 | 移除粉丝 | `/remove/follower/` | `sec_user_id` | 与网页端脚本一致；未实测，账号没有粉丝 |
@@ -117,7 +120,7 @@ Chrome 按各平台的标准安装位置查找，Windows 找不到时用 Edge，
 
 | 条件 | 判断方式 | 额外请求 |
 | --- | --- | --- |
-| 简介含排斥性或性别对立言论 | 简介命中关键词库，例如“男的别关注”“男生勿扰”“拒绝男粉”；词库可增删，支持正则 | 无 |
+| 有性别对立或排斥男性的言论 | 按语义给昵称、简介和近期作品标题打分，见 5.1.1；灵敏度三档，可加补充词 | 无 / 作品 |
 | 没有发布过作品 | 主页 `aweme_count` 为 0。关注列表里的同名字段与主页不一致，不能用 | 资料 |
 | 长期未更新 | 最新作品距今超过 N 天，默认 90，可改。取第一页 `create_time` 的最大值，避免被置顶作品误导；没有作品的归上一条 | 作品 |
 | 账号被禁言 | 关注列表的 `ban_user_functions`、`punish_remind_info`、`special_state_info`，**待核实**；不可用时改为打开主页识别“已被禁言”提示条 | 无 / 主页 |
@@ -127,18 +130,41 @@ Chrome 按各平台的标准安装位置查找，Windows 找不到时用 Edge，
 | 私密账号 | `secret` 为 1 | 无 |
 | 企业或营销号 | 有企业认证，或开通商品橱窗 | 无 |
 | 粉丝数低于 N | `follower_count` | 无 |
-| 自定义关键词 | 匹配昵称或简介 | 无 |
+| 自定义关键词 | 匹配昵称或简介，规则同补充词 | 无 |
 
 禁言没有真实样本，核实之前界面标“疑似”，默认不勾选。
 
 **保护名单**优先于所有条件：白名单始终排除，“互相关注”默认排除、可关闭。
 
+#### 5.1.1 性别对立识别
+
+不比对固定短语，由 `stance.js` 在本机判断，不把内容发给第三方：
+
+1. **还原写法**：去掉逐字夹入的符号，还原谐音（南的）、拼音（nan的）、繁体和 emoji（🚫男）。
+2. **识别意思**：看“指向男性”与“驱赶、拒绝、贬低”是否在同一句里靠近出现，另计“只限女性”和对立话题用语。男装、男友、男团、男女等无关用法排除；表示反对此类言论的不算。
+3. **打分**：相同说法只计一次，同类信号递减。达到阈值即命中：只找明显的 4.5、标准 3、尽量多找 1.5。昵称只写“普信男”一类视为自嘲，不计分。
+4. **作品标题**：昵称和简介没命中时读取作品第一页，单条减半计分，至少两条才计入。可关闭。
+
+依据：2026-12-29 用抖音搜索取得的 116 条公开简介，写明排斥男性的全部命中，健身、男性自嘲昵称无误判。样本来自定向搜索，不代表日常关注列表的准确率，因此命中后仍须审核。
+
+补充词与自定义关键词忽略大小写、符号和变体写法，三字以上的词字间可夹一个字。不支持正则：回溯会让极短的文本卡死前后端。
+
 ### 5.2 流程
 
 1. **选条件**：条件逐条勾选，带参数的展开设置，实时显示预计请求数与耗时。
 2. **扫描**：先同步关注列表，再只对需要的用户请求资料与作品。结果边扫边出，可暂停；24 小时内查过的用户直接用缓存。请求失败的用户列入“未能判断”，不算命中。
-3. **审核**：显示待取关用户的头像、昵称、简介（高亮命中词）、最近更新和命中原因标签。默认全部勾选，可逐个取消、按原因筛选、移入白名单、点开看作品。
-4. **执行**：确认框写明人数、预计耗时和前几位用户，确认后进入任务队列。每一条取关前重新核对它仍在关注中。
+3. **审核**：显示待取关用户的头像、昵称、分类标签和每个命中原因的直接证据。顶部标签页为“全部”加上本次勾选的每个条件，各带人数，点击只看该类；命中多个条件的人在各类中都出现。默认全部勾选，可逐个取消、移入白名单、点开看作品。
+
+   | 原因 | 证据 |
+   | --- | --- |
+   | 性别对立、自定义关键词 | 昵称、简介或作品标题原文，高亮命中片段 |
+   | 长期未更新 | 最后一个作品的发布日期、标题与距今天数，可点开 |
+   | 没有作品、粉丝数低于 N | 作品数；粉丝数与阈值 |
+   | 企业或营销号 | 认证名称、是否开通橱窗 |
+   | 其余状态类 | 抖音返回的状态说明 |
+
+   证据随扫描结果保存（条目快照的 `evidence`），与判断使用同一份数据。
+4. **执行**：确认框写明人数、预计耗时和前几位用户，确认后进入任务队列。每一条取关前重新核对它仍在关注中；已封禁或注销的账号查不到资料，以本地关注列表为准，白名单与互关保护照常生效。
 
 ### 5.3 执行限制
 
@@ -153,7 +179,10 @@ Chrome 按各平台的标准安装位置查找，Windows 找不到时用 Edge，
 - **取关不并发**：单次请求只要约 0.4 秒，耗时几乎全在间隔上；并发只会提高瞬时频率，不能在同样的频率下更快。每个账号同一时间只运行一个写入任务，不同账号互不影响。
 - 读取被限流时暂停 30 分钟再继续，最多 3 次，进度保留。
 - 写入时遇到验证码、未登录、操作频繁，立即暂停并提示用户处理，不自动重试。
+- **人工验证**：平台会拦下请求，并在页面盖上 `#captcha_container` 弹层，通过后自动重放原请求。工具看到弹层即取消原请求（重放随之失效）、暂停该账号的任务并弹出浏览器窗口；用户完成后自动恢复连接、收起窗口，任务由用户点“继续”；任务中登录失效也按此恢复。写入只有在确认响应已到达且被拦下时才算未执行，否则按结果未知处理；新建收藏夹重复执行会多出一个，一律按结果未知。
+- **登录绑定**：写入前核验身份时记下登录凭据的摘要，发送的同一刻再次比对，登录换人则不发送。摘要只在内存中比对。
 - 删除作品、删除收藏夹不可恢复，需要在确认框输入数量才能执行。
+- **提交前核对**：批量删除、取关、移除粉丝、取消点赞与收藏等操作，在弹出确认框前和提交前各按当前筛选重新读取完整名单；账号、筛选、选择有变化或有对象已不在名单中，就不提交，去掉对不上的并提示重新确认。清理页以扫描详情为名单，另排除已不在关注中、已加白名单和手动保留的人。
 - 取关前把用户资料存入任务记录，之后可在任务中心重新关注。对方是私密账号时需重新申请。
 
 ## 6. 数据与接口
@@ -183,8 +212,8 @@ Chrome 按各平台的标准安装位置查找，Windows 找不到时用 Edge，
 | `GET/POST /api/accounts`，`DELETE /api/accounts/:id` | 账号列表、添加、移除 |
 | `POST /api/accounts/:id/connect`、`/disconnect` | 连接、断开；未登录时弹出浏览器扫码 |
 | `GET /api/overview?account=` | 总览 |
-| `GET /api/items?account=&kind=&folder=&q=&sort=&offset=` | 作品、点赞、收藏、稍后再看；每页 60 |
-| `GET /api/users?account=&kind=&q=&filter=&sort=&offset=` | 关注、粉丝；每页 60 |
+| `GET /api/items?account=&kind=&folder=&q=&sort=&offset=` | 作品、点赞、收藏、稍后再看；每页 60，核对完整名单时用 `limit` 一次读更多 |
+| `GET /api/users?account=&kind=&q=&filter=&sort=&offset=` | 关注、粉丝；分页同上 |
 | `GET /api/users/:sec_uid`、`/works?cursor=` | 用户详情与作品，实时获取 |
 | `POST /api/whitelist` | 增删白名单 |
 | `POST /api/folders` | 新建、改名、删除收藏夹 |
@@ -201,7 +230,7 @@ Chrome 按各平台的标准安装位置查找，Windows 找不到时用 Edge，
 
 ## 7. 界面
 
-界面与交互形式原创。不打开、不参考 `douyin-suite` 的界面（`web/` 目录、截图与使用手册），也不照搬抖音、同类工具或后台模板的布局与样式。设计只依据本节。
+界面与交互形式原创。不照搬抖音、同类工具或后台模板的布局与样式。设计只依据本节。
 
 ### 7.1 概念：荧光笔与点阵
 
@@ -291,22 +320,22 @@ Chrome 按各平台的标准安装位置查找，Windows 找不到时用 Edge，
 | --- | --- | --- | --- | --- | --- |
 | P0 | 登录方案验证、接口核对、项目骨架 | — | 主会话 | — | ✔ 完成 |
 | C1 | CI、发版规则与打包 | `.github/` `scripts/` | 主会话 | — | ✔ 完成 |
-| B1 | 数据表、查询、HTTP 路由、来源校验、SSE、设置 | `index.js` `db.js` | Dot high | Neon low → Sonnet medium → Astra low | 未开始 |
-| B2 | 两种浏览器连接、登录检测、页内请求、断线处理 | `browser.js` | Dot ultra | Helium high → Opus low → Astra low | 未开始 |
-| F1 | 设计变量、动画、控制条、点阵、荧光标记、弹窗、封面墙、头像墙 | `styles/` `components/` `App.vue` | Sonnet high | Dot ultra → Helium high | 未开始 |
-| B3 | 读取接口与字段整理，核实 §3.1 与图片视频加载 | `douyin.js` | Dot high | Neon low → Sonnet medium → Astra low | 未开始 |
-| B4 | 任务队列：间隔、上限、暂停继续、重启恢复、风控暂停 | `jobs.js` | Dot ultra | Helium high → Opus low → Astra low | 未开始 |
-| F2 | 总览、设置与账号添加 | `Overview.vue` `Settings.vue` | Sonnet medium | Dot high → Helium medium | 未开始 |
-| F3 | 作品、点赞、收藏、稍后再看 | `Works.vue` `Likes.vue` `Collections.vue` `WatchLater.vue` | Sonnet medium | Dot high → Helium medium | 未开始 |
-| F4 | 关注、粉丝 | `Following.vue` `Followers.vue` | Sonnet medium | Dot high → Helium medium | 未开始 |
-| F5 | 任务中心与控制条任务面板 | `Jobs.vue` `JobPanel.vue` | Sonnet low | Dot medium → Helium medium → Haiku xhigh | 未开始 |
-| B5 | 列表同步、导出、作品下载 | `sync.js` | Dot high | Neon low → Sonnet medium → Astra low | 未开始 |
-| B6 | 清理条件判断与扫描，附条件判断测试 | `clean.js` `clean.test.js` | Dot high | Neon low → Sonnet medium → Astra low | 未开始 |
-| B7 | 写入操作，核实 §3.2 | `douyin.js` | Dot high | Neon low → Sonnet medium → Astra low | 未开始 |
-| F6 | 清理关注流程、用户详情 | `Clean.vue` `UserDetail.vue` | Sonnet high | Dot ultra → Helium high | 未开始 |
-| V1 | 后端审查：误删误取关、任务恢复、来源校验 | 只读 | Astra high | Terra xhigh → Helium xhigh → Sonnet high | 未开始 |
-| V2 | 前端审查：状态、交互、动画、深色 | 只读 | Dot high | Helium high → Sonnet high | 未开始 |
-| V3 | 实际运行全部页面并截图 | — | Haiku xhigh | Terra medium | 未开始 |
-| V4 | README 使用说明 | `README.md` | Haiku xhigh | Terra medium | 未开始 |
+| B1 | 数据表、查询、HTTP 路由、来源校验、SSE、设置 | `index.js` `db.js` | Dot high | Neon low → Sonnet medium → Astra low | ✔ 完成 |
+| B2 | 两种浏览器连接、登录检测、页内请求、断线处理 | `browser.js` | Dot ultra | Helium high → Opus low → Astra low | ✔ 完成 |
+| F1 | 设计变量、动画、控制条、点阵、荧光标记、弹窗、封面墙、头像墙 | `styles/` `components/` `App.vue` | Sonnet high | Dot ultra → Helium high | ✔ 完成 |
+| B3 | 读取接口与字段整理，核实 §3.1 与图片视频加载 | `douyin.js` | Dot high | Neon low → Sonnet medium → Astra low | ✔ 完成 |
+| B4 | 任务队列：间隔、上限、暂停继续、重启恢复、风控暂停 | `jobs.js` | Dot ultra | Helium high → Opus low → Astra low | ✔ 完成 |
+| F2 | 总览、设置与账号添加 | `Overview.vue` `Settings.vue` | Sonnet medium | Dot high → Helium medium | ✔ 完成 |
+| F3 | 作品、点赞、收藏、稍后再看 | `Works.vue` `Likes.vue` `Collections.vue` `WatchLater.vue` | Sonnet medium | Dot high → Helium medium | ✔ 完成 |
+| F4 | 关注、粉丝 | `Following.vue` `Followers.vue` | Sonnet medium | Dot high → Helium medium | ✔ 完成 |
+| F5 | 任务中心与控制条任务面板 | `Jobs.vue` `JobPanel.vue` | Sonnet low | Dot medium → Helium medium → Haiku xhigh | ✔ 完成 |
+| B5 | 列表同步、导出、作品下载 | `sync.js` | Dot high | Neon low → Sonnet medium → Astra low | ✔ 完成 |
+| B6 | 清理条件判断与扫描，附条件判断测试 | `clean.js` `clean.test.js` | Dot high | Neon low → Sonnet medium → Astra low | ✔ 完成 |
+| B7 | 写入操作，核实 §3.2 | `douyin.js` | Dot high | Neon low → Sonnet medium → Astra low | ✔ 完成 |
+| F6 | 清理关注流程、用户详情 | `Clean.vue` `UserDetail.vue` | Sonnet high | Dot ultra → Helium high | ✔ 完成 |
+| V1 | 后端审查：误删误取关、任务恢复、来源校验 | 只读 | Astra high | Terra xhigh → Helium xhigh → Sonnet high | ✔ 完成 |
+| V2 | 前端审查：状态、交互、动画、深色 | 只读 | Dot high（复审 Astra high） | Helium high → Sonnet high | ✔ 完成 |
+| V3 | 实际运行全部页面并截图 | — | Haiku xhigh | Terra medium | ✔ 完成 |
+| V4 | README 使用说明 | `README.md` | Haiku xhigh | Terra medium | ✔ 完成 |
 
 前端在后端完成前按 §6.2 的接口用示例数据开发。

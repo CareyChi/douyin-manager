@@ -1,0 +1,186 @@
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--bg);
+  color: var(--text);
+  font: var(--fs-body) / 1.5 var(--font);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  scrollbar-gutter: stable;
+}
+
+body {
+  margin: 0;
+  /* 窗口最小支持 1024px，扣掉滚动条后内容区约 1000px */
+  min-width: 1000px;
+}
+
+h1,
+h2,
+h3,
+h4,
+p,
+ul,
+ol,
+figure,
+dl,
+dd {
+  margin: 0;
+}
+
+ul[class],
+ol[class] {
+  padding: 0;
+  list-style: none;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+}
+
+button {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  text-align: inherit;
+}
+button:disabled {
+  cursor: default;
+}
+
+a {
+  color: inherit;
+}
+
+img {
+  display: block;
+  max-width: 100%;
+}
+
+::selection {
+  background: var(--mark);
+  color: var(--on-mark);
+}
+
+/* 键盘焦点统一为文字色描边 */
+:focus {
+  outline: none;
+}
+:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
+}
+
+input[type='text'],
+input[type='search'],
+input[type='number'],
+input:not([type]),
+textarea {
+  padding: var(--s2) var(--s3);
+  border: 1px solid transparent;
+  border-radius: var(--r-control);
+  background: var(--sunken);
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-2);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.muted {
+  color: var(--text-2);
+}
+.aux {
+  font-size: var(--fs-aux);
+  color: var(--text-2);
+}
+.ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.clamp-2 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+.spacer {
+  flex: 1;
+}
+
+/* 浮层表面：控制条以外的弹出内容共用 */
+.float {
+  background: var(--surface);
+  border-radius: var(--r-float);
+  box-shadow: var(--shadow);
+}
+
+/*
+ * 荧光笔：选中、命中、当前位置共用。
+ * .swipe 铺在内容背后，加 .is-on 时从左向右划过，移除时反向收回。
+ * .swipe--line 只在文字下方划一道，文字颜色不变（用于标题与可点击的词）。
+ */
+.swipe {
+  position: relative;
+  isolation: isolate;
+}
+.swipe::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: var(--mark);
+  clip-path: polygon(0 8%, 0 2%, 0 94%, 0 100%);
+  transition: clip-path var(--t-swipe) var(--ease);
+  pointer-events: none;
+}
+.swipe.is-on::before {
+  clip-path: polygon(0 8%, 100% 0, calc(100% - 4px) 94%, 3px 100%);
+}
+/* 荧光底上的文字固定用深色；切换放在划过中途 */
+.swipe.is-on:not(.swipe--line) {
+  --text: var(--on-mark);
+  --text-2: var(--on-mark);
+  color: var(--on-mark);
+  transition: color 0s 60ms;
+}
+.swipe--line::before {
+  inset: auto -2px -5px;
+  height: 7px;
+}
+.swipe--line.is-on::before {
+  clip-path: polygon(0 24%, 100% 0, calc(100% - 3px) 78%, 2px 100%);
+}
+.swipe-in.is-on::before {
+  animation: swipe var(--t-swipe) var(--ease) 80ms backwards;
+}
+@keyframes swipe {
+  from {
+    clip-path: polygon(0 8%, 0 2%, 0 94%, 0 100%);
+  }
+}

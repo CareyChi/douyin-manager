@@ -1,0 +1,307 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {setTimeout as sleep} from 'node:timers/promises';
+import {openDb} from './db.js';
+import {createQueue} from './jobs.js';
+
+function setup(t) {
+  const db=openDb(':memory:');
+  db.accounts.put({id:'test',mode:'profile'}); db.accounts.put({id:'other',mode:'profile'});
+  const events=[];
+  const queue=createQueue({db,demo:true,getSession:()=>({}),emit:(type,data)=>events.push([type,data])});
+  t.after(async()=>{await queue.close();db.close();});
+  return {db,queue,events};
+}
+async function until(f) {
+  const end=Date.now()+4000;
+  do {const result=f();if(result) return result; await sleep(4);} while(Date.now()<end);
+  assert.fail('未在预期时间内达到测试状态');
+}
+function latch(){let resolve;const promise=new Promise(r=>resolve=r);return {resolve,promise};}
+
+test('暂停、继续、重试失败项：已成功项不重发，逐条回执保持',async t=>{
+  const {queue}=setup(t),seen=[],start=latch(),release=latch();
+  let fail=true;
+  queue.register('sample',{kind:'write',async run(ctx,{target_id}){
+    await ctx.pace('write'); seen.push(target_id);
+    if(target_id==='one'){start.resolve();await release.promise;}
+    if(target_id==='two' && fail){fail=false;throw Object.assign(Error('虚构平台明确拒绝'),{platformCode:1001});}
+    return {snapshot:{label:target_id}};
+  }});
+  const {id}=queue.create({account:'test',type:'sample',targets:['one','two','two','three']});
+  await start.promise; assert.equal(queue.pause(id).status,'paused'); release.resolve();
+  await until(()=>queue.get(id).done===1);
+  assert.deepEqual(seen,['one']); queue.resume(id);
+  await until(()=>queue.get(id).status==='failed');
+  assert.equal(queue.get(id).failed,1); assert.equal(queue.get(id).done,2);
+  queue.retry(id); await until(()=>queue.get(id).status==='done');
+  assert.deepEqual(seen,['one','two','three','two']);
+  assert.equal(queue.get(id).items[0].snapshot.label,'one');
+});
+test('服务重启：只恢复剩余读项，结果未知的写项不重放',async t=>{
+  const db=openDb(':memory:'); db.accounts.put({id:'test',mode:'profile'});
+  for(const type of ['read','write']){
+    db.jobs.put({id:type,type,account_id:'test',status:'running',total:3,done:1,prepared:1,created_at:1});
+    for(const [target_id,status] of [['a','done'],['b','running'],['c','pending']]) db.job_items.put({job_id:type,target_id,status,sending:Number(type==='write'&&target_id==='b')});
+  }
+  const queue=createQueue({db,demo:true}); t.after(async()=>{await queue.close();db.close();});
+  const logs={read:[],write:[]};
+  for(const kind of ['read','write']){
+    queue.register(kind,{kind,run(_ctx,item){logs[kind].push(item.target_id);}});
+    assert.equal(queue.get(kind).status,'paused');
+    queue.resume(kind);
+  }
+  await until(()=>queue.get('read').status==='done' && queue.get('write').status==='failed');
+  assert.deepEqual(logs,{read:['b','c'],write:['c']});
+  assert.match(queue.get('write').items[1].message,/结果未知/);
+});
+test('写限流立即暂停同账号；读限流三十分钟后方可继续，其他账号独立',async t=>{
+  const {queue}=setup(t),seen=[];
+  queue.register('limited',{kind:'write',async run(ctx,{target_id}){
+    await ctx.pace('write');
+    seen.push(target_id);
+    if(target_id==='first') throw Object.assign(Error('操作频繁'),{kind:'limited'});
+  }});
+  queue.register('read',{kind:'read',run(){throw Object.assign(Error('读取受限'),{kind:'limited'});}});
+  const {id}=queue.create({account:'test',type:'limited',targets:['first','blocked']});
+  const second=queue.create({account:'test',type:'limited',targets:['next']});
+  const other=queue.create({account:'other',type:'limited',targets:['other']});
+  await until(()=>queue.get(id).status==='paused' && queue.get(other.id).status==='done');
+  assert.equal(queue.get(id).resume_at,null);
+  assert.equal(queue.get(second.id).status,'queued'); assert.deepEqual(new Set(seen),new Set(['first','other']));
+  queue.cancel(id);await until(()=>queue.get(second.id).status==='done');
+  assert.ok(!seen.includes('blocked'));
+  const r=queue.create({account:'test',type:'read',targets:['r']});
+  await until(()=>queue.get(r.id).status==='paused');const resumeAt=queue.get(r.id).resume_at;
+  assert.ok(resumeAt-Math.floor(Date.now()/1000)>=1798);assert.throws(()=>queue.resume(r.id),/冷却/);
+  queue.pause(r.id);assert.equal(queue.get(r.id).resume_at,null);
+  assert.throws(()=>queue.resume(r.id),/冷却/);
+});
+test('写请求并发按账号隔离；当日上限跨任务累计，不重新派发在途写项',async t=>{
+  const {db,queue}=setup(t),started=latch(),release=latch(),seen=[];
+  db.settings.set('writeDailyLimit',1);
+  queue.register('write',{kind:'write',async run(ctx,{target_id}){
+    await ctx.pace('write');seen.push(target_id);
+    if(target_id==='a'){started.resolve();await release.promise;}
+  }});
+  const make=(account,id)=>queue.create({account,type:'write',targets:[id]}).id;
+  const a=make('test','a'),b=make('test','b'),c=make('other','c');
+  await started.promise;await until(()=>queue.get(c).status==='done');
+  queue.pause(a);queue.resume(a);
+  assert.equal(queue.get(b).status,'queued');release.resolve();
+  await until(()=>queue.get(a).status==='done' && queue.get(b).status==='paused');
+  assert.deepEqual([...seen].sort(),['a','c']);assert.match(queue.get(b).message,/每日写入上限/);
+});
+test('取消任务时在途请求仍锁住账号，真实结果返回后才解除',async t=>{
+  const {queue}=setup(t),started=latch(),release=latch();
+  queue.register('write',{kind:'write',async run(ctx){
+    await ctx.waitWrite();assert.equal(ctx.reserveWrite(),true);
+    started.resolve();await release.promise;
+  }});
+  const {id}=queue.create({account:'test',type:'write',targets:['inflight','later']});
+  await started.promise;
+  try{
+    assert.equal(queue.cancel(id).status,'canceled');
+    assert.equal(queue.isActive('test'),true);
+    assert.equal(queue.isActive('other'),false);
+    assert.deepEqual(queue.get(id).items.map(i=>i.status),['running','canceled']);
+  }finally{release.resolve();}
+  await until(()=>!queue.isActive('test'));
+  assert.deepEqual(queue.get(id).items.map(i=>i.status),['done','canceled']);
+  assert.equal(queue.get(id).status,'canceled');
+});
+test('不确定的写入结果和本地结算异常即使点击重试也不能重新发送',async t=>{
+  const {queue}=setup(t),seen=[];
+  queue.register('create-folder',{kind:'write',async run(ctx,{target_id}){
+    await ctx.waitWrite();assert.equal(ctx.reserveWrite(),true);
+    ctx.markSent();
+    seen.push(target_id);
+    if(target_id==='lost-response') throw Object.assign(Error('远端响应中断'),{kind:'unknown-write'});
+    if(target_id==='local-error') throw Error('本地结算异常');
+    if(seen.filter(id=>id===target_id).length===1) throw Object.assign(Error('明确拒绝'),{platformCode:1001});
+  }});
+  const {id}=queue.create({account:'test',type:'create-folder',targets:['lost-response','local-error','known-rejection']});
+  await until(()=>queue.get(id).status==='paused' && !queue.isActive('test'));
+  assert.equal(queue.get(id).items[0].status,'failed');
+  assert.match(queue.get(id).items[0].message,/结果未知/);
+  queue.resume(id);
+  await until(()=>queue.get(id).status==='paused' && queue.get(id).failed===2 && !queue.isActive('test'));
+  assert.match(queue.get(id).items[1].message,/结果未知/);
+  queue.resume(id);
+  await until(()=>queue.get(id).status==='failed' && !queue.isActive('test'));
+  queue.retry(id);
+  await until(()=>queue.get(id).status==='failed' && queue.get(id).done===1 && !queue.isActive('test'));
+  assert.deepEqual(seen,['lost-response','local-error','known-rejection','known-rejection']);
+  assert.throws(()=>queue.retry(id),/人工核对/);
+});
+test('写入等待不提前扣除预算，复核之后再原子预留发送，设置改变时重新等待',async t=>{
+  const db=openDb(':memory:');db.accounts.put({id:'test',mode:'profile'});
+  db.settings.set('writeDailyLimit',2);
+  db.settings.set('writeMinSeconds',0);
+  db.settings.set('writeMaxSeconds',0);
+  const queue=createQueue({db,demo:false});
+  t.after(async()=>{await queue.close();db.close();});
+  const ready=latch(),release=latch(),sent=[];
+  queue.register('write',{kind:'write',async run(ctx,{target_id}){
+    let waited=0;
+    do{
+      await ctx.waitWrite();
+      waited++;
+      if(target_id==='a'){ready.resolve();await release.promise;}
+      else if(target_id==='b'&&waited===1){db.settings.set('writeMinSeconds',0.08);db.settings.set('writeMaxSeconds',0.08);}
+      else if(target_id==='b'){await sleep(5);}
+    }while(!ctx.reserveWrite());
+    sent.push({id:target_id,at:Date.now(),waited});
+  }});
+  const {id}=queue.create({account:'test',type:'write',targets:['a','b','c']});
+  await ready.promise;
+  try{assert.equal(db.jobs.get(id).state.pace,undefined);}
+  finally{release.resolve();}
+  await until(()=>queue.get(id).status==='paused' && !queue.isActive('test'));
+  assert.equal(queue.get(id).done,2);
+  assert.deepEqual(sent.map(x=>x.id),['a','b']);
+  assert.ok(sent[1].at-sent[0].at>=80);
+  assert.ok(sent[1].waited>=2);
+  assert.equal(db.jobs.get(id).state.pace.write.today,2);
+  assert.match(queue.get(id).message,/每日写入上限/);
+});
+
+test('H3：数量和时间边界按整数比较，拒绝负数、非整数、溢出及布尔值，未知值不算零',t=>{
+  const {db}=setup(t);
+  for(const [id,count,ts] of [['zero',0,100],['fourteen',14,200],['unknown',null,null]]){
+    db.users.put({sec_uid:id});
+    db.user_rel.put({account_id:'test',kind:'following',sec_uid:id,profile_count:count,profile_checked_at:10,works_checked_at:10,visible_post_at:ts});
+  }
+  const list=f=>db.users.list('test','following',f).rows.map(r=>r.sec_uid);
+  assert.deepEqual(list({max_works:'0'}),['zero']);assert.deepEqual(list({filter:'{"min_works":"1"}'}),['fourteen']);
+  assert.deepEqual(list({before:'100'}),['zero']);assert.deepEqual(list({after:'101'}),['fourteen']);
+  assert.deepEqual(list({after:200,before:'200'}),['fourteen']);
+  assert.throws(()=>list({min_works:2,max_works:'1'}),{status:400});
+  for(const bad of ['-1','1.4','200x','','1e2',true,'9007199254740992']){
+    assert.throws(()=>list({max_works:bad}),{status:400});
+    assert.throws(()=>db.items.list('test','like',{after:bad}),{status:400});
+  }
+});
+
+test('H5：在途取消后才到的限流保留原任务取消状态，并暂停下一写直到手动继续',async t=>{
+  const {queue}=setup(t),started=latch(),release=latch(),sent=[];
+  queue.register('w',{kind:'write',async run(ctx,{target_id:id}){
+    await ctx.waitWrite();assert.ok(ctx.reserveWrite());ctx.markSent();sent.push(id);
+    if(id==='first'){started.resolve();await release.promise;throw Object.assign(Error('操作太频繁'),{kind:'limited',platformCode:3009008});}
+  }});
+  const make=(target,account='test')=>queue.create({type:'w',account,targets:[target]}).id;
+  const first=make('first');
+  await started.promise;queue.cancel(first);release.resolve();
+  await until(()=>!queue.isActive('test'));
+  assert.equal(queue.get(first).status,'canceled');
+  const next=make('next'),later=make('later'),other=make('other','other');
+  await until(()=>queue.get(next).status==='paused'&&queue.get(other).status==='done');
+  assert.match(queue.get(next).message,/频繁/);assert.deepEqual(sent,['first','other']);
+  assert.equal(queue.get(later).status,'queued');queue.resume(next);
+  await until(()=>queue.get(later).status==='done');assert.deepEqual(sent,['first','other','next','later']);
+});
+
+test('M4：会话断开暂停整队，恢复重新取会话，不影响别的账号',async t=>{
+  const db=openDb(':memory:');for(const id of ['a','b'])db.accounts.put({id,mode:'profile'});
+  let version=1;const visited=[],invalid=[];
+  const q=createQueue({db,demo:true,getSession:()=>({version}),onSessionInvalid:(id,e)=>invalid.push([id,e.kind])});
+  t.after(async()=>{await q.close();db.close();});
+  q.register('r',{kind:'read',async run(ctx,{target_id:id}){
+    const s=await ctx.session();visited.push([id,s.version]);
+    if(id==='interrupt' && s.version===1)throw Object.assign(Error('浏览器连接已断开'),{kind:'disconnected'});
+  }});
+  const make=(a,targets)=>q.create({type:'r',account:a,targets}).id;
+  const first=make('a',['ok','interrupt','last']),second=make('a',['later']),other=make('b',['other']);
+  await until(()=>q.get(first).status==='paused'&&q.get(second).status==='paused'&&q.get(other).status==='done');
+  assert.deepEqual(invalid,[['a','disconnected']]);assert.deepEqual(q.get(first).items.map(x=>x.status),['done','pending','pending']);
+  version=2;q.resume(first);q.resume(second);await until(()=>q.get(second).status==='done');
+  assert.deepEqual(visited.filter(([,v])=>v===2),[['interrupt',2],['last',2],['later',2]]);
+});
+
+test('M8：预检、预留后但未发送的写项可恢复；只封锁已跨发送边界的条目',async t=>{
+  const db=openDb(':memory:');db.accounts.put({id:'a',mode:'profile'});
+  db.jobs.put({id:'j',type:'w',account_id:'a',status:'running',total:3,prepared:1,created_at:1});
+  for(const [id,sending] of [['preflight',0],['reserved',0],['dispatched',1]])db.job_items.put({job_id:'j',target_id:id,status:'running',sending});
+  const q=createQueue({db,demo:true}),seen=[];t.after(async()=>{await q.close();db.close();});
+  q.register('w',{kind:'write',async run(ctx,{target_id:id}){
+    await ctx.waitWrite();assert.ok(ctx.reserveWrite());
+    assert.equal(db.job_items.get('j',id).sending,0);ctx.markSent();assert.equal(db.job_items.get('j',id).sending,1);
+    assert.throws(()=>ctx.markSent(),/发送标记/);seen.push(id);
+  }});
+  assert.deepEqual(q.get('j').items.map(i=>i.status),['pending','pending','failed']);
+  q.resume('j');await until(()=>q.get('j').status==='failed'&&!q.isActive('a'));
+  assert.deepEqual(seen,['preflight','reserved']);assert.throws(()=>q.retry('j'),/人工核对/);
+});
+
+test('M4/M8：发送后断线同时保留未知结果锁并暂停整队、通知连接失效',async t=>{
+  const db=openDb(':memory:');db.accounts.put({id:'a',mode:'profile'});
+  let version=1;const seen=[],invalid=[];
+  const q=createQueue({db,demo:true,getSession:()=>({version}),onSessionInvalid:(id,e)=>invalid.push([id,e.kind])});
+  t.after(async()=>{await q.close();db.close();});
+  q.register('w',{kind:'write',async run(ctx,{target_id:id}){
+    const s=await ctx.session();
+    await ctx.waitWrite();assert.ok(ctx.reserveWrite());ctx.markSent();seen.push([id,s.version]);
+    if(id==='disconnect')throw Object.assign(Error('写入结果未知'),{kind:'unknown-write',cause:Object.assign(Error('浏览器连接已断开'),{kind:'disconnected'})});
+  }});
+  const first=q.create({type:'w',account:'a',targets:['disconnect','remaining']}).id;
+  const later=q.create({type:'w',account:'a',targets:['next']}).id;
+  await until(()=>q.get(first).status==='paused'&&q.get(later).status==='paused'&&!q.isActive('a'));
+  assert.deepEqual(invalid,[['a','disconnected']]);
+  assert.deepEqual(q.get(first).items.map(i=>i.status),['failed','pending']);
+  assert.match(q.get(first).items[0].message,/结果未知/);
+  assert.deepEqual(seen,[['disconnect',1]]);
+  version=2;q.resume(first);q.resume(later);
+  await until(()=>q.get(first).status==='failed'&&q.get(later).status==='done'&&!q.isActive('a'));
+  assert.deepEqual(seen,[['disconnect',1],['remaining',2],['next',2]]);
+  assert.throws(()=>q.retry(first),/人工核对/);
+});
+
+test('L2：事件、节奏与已准备任务恢复均不解析完整 targets',async t=>{
+  const {db,queue,events}=setup(t),targets=Array.from({length:48},(_,i)=>'id-'+i);
+  queue.register('r',{kind:'read',async run(ctx){await ctx.pace('detail');}});
+  const {id}=queue.create({account:'test',type:'r',targets});
+  const get=JSON.parse,serialized=JSON.stringify(targets);let parses=0;
+  JSON.parse=function(input,...args){if(input===serialized)parses++;return get(input,...args);};
+  try{
+    await until(()=>queue.get(id).status==='done');
+    assert.equal(queue.list({account:'test'}).rows.length,1);assert.equal(parses,1);
+    assert.ok(events.filter(([name])=>name==='job').every(([,r])=>!('targets' in r)&&!('state' in r)));
+    assert.equal(db.raw.prepare("SELECT done FROM jobs WHERE id=?").get(id).done,targets.length);
+  }finally{JSON.parse=get;}
+});
+
+test('作品按图集与视频筛选，各种视频类型编号都算视频',()=>{
+  const db=openDb(':memory:');
+  db.accounts.put({id:'a',mode:'profile'});
+  for(const [id,type,image_count] of [['1',0,0],['2',4,0],['3',68,3],['4',0,2]]){
+    db.items.put({aweme_id:id,type,image_count});db.item_rel.put({account_id:'a',kind:'work',aweme_id:id,pos:+id});
+  }
+  const ids=type=>db.items.list('a','work',{filter:{type}}).rows.map(r=>r.aweme_id);
+  assert.deepEqual(ids('video'),['1','2']);assert.deepEqual(ids('image'),['3','4']);
+  assert.throws(()=>ids('0'),/类型筛选/);
+  db.close();
+});
+
+test('失败条目标明能否重试，任务给出可重试条数',()=>{
+  const db=openDb(':memory:');db.accounts.put({id:'a',mode:'profile'});
+  const q=createQueue({db,getSession:async()=>({})});q.register('w',{kind:'write',run:async()=>{}});
+  const {id}=q.create({account:'a',type:'w',targets:['1','2','3']});q.pause(id);
+  const add=db.raw.prepare('INSERT INTO job_items(job_id,target_id,snapshot,status,message) VALUES(?,?,?,?,?)');
+  add.run(id,'1','null','failed','执行结果未知，请核对');add.run(id,'2','null','failed','网络错误');add.run(id,'3','null','done',null);
+  const j=q.get(id);
+  assert.equal(j.retryable,1);assert.deepEqual(j.items.map(i=>i.retryable),[false,true,undefined]);
+  q.close();db.close();
+});
+
+test('预留后确定未发送的写入退回每日次数',async t=>{
+  const db=openDb(':memory:');db.accounts.put({id:'a',mode:'profile'});db.settings.set('writeDailyLimit',1);
+  const q=createQueue({db,demo:true,getSession:async()=>({})});t.after(async()=>{await q.close();db.close();});const sent=[];
+  q.register('w',{kind:'write',async run(ctx,{target_id:id}){
+    await ctx.waitWrite();assert.ok(ctx.reserveWrite());
+    if(id==='guarded'){ctx.releaseWrite();return {status:'skipped',message:'白名单保护'};}
+    ctx.markSent();ctx.releaseWrite();sent.push(id);
+  }});
+  const {id}=q.create({account:'a',type:'w',targets:['guarded','x','y']});
+  await until(()=>q.get(id).status==='paused');
+  assert.deepEqual(sent,['x']);assert.match(q.get(id).message,/每日写入上限/);
+});

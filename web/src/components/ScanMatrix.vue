@@ -1,0 +1,506 @@
+<script setup>
+// 清理关注的点阵：每个关注的人固定占一格；命中时只有这一个点沿弧线飞到“命中”一侧，其余不动。
+import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import AnimatedNumber from './AnimatedNumber.vue';
+import { easeInOut, reducedMotion } from '../motion.js';
+import { theme } from '../stores.js';
+
+const props = defineProps({
+  /** 全部关注的 sec_uid，顺序决定格子位置 */
+  ids: { type: Array, required: true },
+  /** id -> 'todo' | 'now' | 'done' | 'protected' | 'failed'；缺省为普通点 */
+  marks: { type: Map, default: () => new Map() },
+  /** 原位点亮 */
+  lit: { type: Set, default: () => new Set() },
+  /** 聚到命中区的 id，按出现顺序 */
+  picked: { type: Array, default: () => [] },
+  /** 命中区里取消勾选的 id */
+  off: { type: Set, default: () => new Set() },
+  /** 已取关：消失但留位 */
+  gone: { type: Set, default: () => new Set() },
+  /** 是否分出命中区 */
+  gather: Boolean,
+  pickedLabel: { type: String, default: '命中' },
+  restLabel: { type: String, default: '关注' },
+  /** 悬停或列表里指向的点 */
+  hot: String,
+  describe: { type: Function, default: () => '' },
+});
+const emit = defineEmits(['dot']);
+
+const DURATION = 640;
+const LABEL = 56;
+const GAP = 32;
+const TAU = Math.PI * 2;
+
+const root = ref(null);
+const canvas = ref(null);
+const probe = ref(null);
+const tip = shallowRef(null);
+const zones = shallowRef([]);
+/** 键盘选中点的说明，读屏朗读用 */
+const spoken = ref('');
+
+const nodes = new Map();
+let ctx;
+let colors = {};
+let size = { width: 0, height: 0, dpr: 1 };
+let frame = 0;
+let hovered = null;
+/** 键盘选中的点 */
+let cursor = null;
+let pitch = 10;
+
+// ---- 布局 ----
+
+/** 能把 n 个点放进 w×h 的最大点距，列数让整块大致与区域同形 */
+function fit(n, w, h, max) {
+  let p = Math.min(max, Math.sqrt((w * h) / Math.max(1, n)));
+  for (;;) {
+    const cols = Math.max(1, Math.min(Math.floor(w / p), Math.ceil(Math.sqrt((n * w) / h))));
+    const rows = Math.ceil(n / cols);
+    if (rows * p <= h || p <= 1.5) return { p, cols, rows };
+    p -= 0.25;
+  }
+}
+
+function regions() {
+  const { width: w, height: h } = size;
+  if (!props.gather) return { home: { x: 0, y: 0, w, h: h - LABEL } };
+  if (w >= 600) {
+    const side = Math.round(Math.min(300, w * 0.27));
+    return { cluster: { x: 0, y: 0, w: side, h: h - LABEL }, home: { x: side + GAP, y: 0, w: w - side - GAP, h: h - LABEL }, side: true };
+  }
+  const top = Math.round((h - LABEL * 2) * 0.36);
+  return { cluster: { x: 0, y: 0, w, h: top }, home: { x: 0, y: top + LABEL, w, h: h - top - LABEL * 2 } };
+}
+
+function layout() {
+  if (!size.width) return;
+  const { home, cluster, side } = regions();
+  const now = performance.now();
+  const instant = reducedMotion();
+  const n = props.ids.length;
+  const grid = fit(n, home.w, home.h, 22);
+  pitch = grid.p;
+  const left = home.x + (home.w - grid.cols * grid.p) / 2;
+  const top = home.y + (home.h - grid.rows * grid.p) / 2;
+  const bottom = top + grid.rows * grid.p;
+  const radius = Math.min(7, grid.p * 0.34);
+
+  const present = new Set(props.ids);
+  const slot = new Map();
+  if (cluster) for (const id of props.picked) if (present.has(id)) slot.set(id, slot.size);
+  let box = null;
+  if (cluster) {
+    let p = 18;
+    const room = () => Math.max(1, Math.floor((cluster.w * (side ? 0.86 : 1)) / p));
+    while (Math.ceil(slot.size / room()) * p > cluster.h && p > 3) p -= 0.5;
+    const cols = room();
+    box = { p, cols, left: cluster.x + (cluster.w - cols * p) / 2, base: side ? bottom : cluster.y + cluster.h };
+  }
+
+  let rest = 0;
+  props.ids.forEach((id, i) => {
+    const gone = props.gone.has(id);
+    const at = slot.get(id);
+    let x;
+    let y;
+    let r;
+    if (at === undefined) {
+      x = left + (i % grid.cols) * grid.p + grid.p / 2;
+      y = top + Math.floor(i / grid.cols) * grid.p + grid.p / 2;
+      r = radius;
+      if (!gone) rest++;
+    } else {
+      x = box.left + (at % box.cols) * box.p + box.p / 2;
+      y = box.base - Math.floor(at / box.cols) * box.p - box.p / 2;
+      r = Math.min(6.5, box.p * 0.36);
+    }
+    const lit = at === undefined ? props.lit.has(id) : !props.off.has(id);
+    const target = { x, y: gone ? y - 16 : y, r: gone ? 0 : r, a: gone ? 0 : 1, l: lit ? 1 : 0 };
+    let node = nodes.get(id);
+    if (!node) {
+      node = { id, x, y: y + 10, r: 0, a: 0, l: target.l };
+      nodes.set(id, node);
+    }
+    node.picked = at !== undefined;
+    move(node, target, now, instant, at === undefined ? (i % grid.cols) * 4 + (i % 7) * 9 : (at % 12) * 14);
+  });
+  for (const id of nodes.keys()) if (!present.has(id)) nodes.delete(id);
+
+  let alive = 0;
+  for (const id of slot.keys()) if (!props.gone.has(id)) alive++;
+  const list = [{ key: 'rest', label: props.restLabel, count: rest, x: left, y: bottom + 8 }];
+  if (cluster) list.unshift({ key: 'picked', label: props.pickedLabel, count: alive, x: box.left, y: box.base + 8 });
+  zones.value = list;
+  setHover(null);
+  if (document.activeElement === canvas.value) point(nodes.get(cursor));
+  start();
+}
+
+function move(node, to, now, instant, delay) {
+  const last = node.to;
+  if (last && last.x === to.x && last.y === to.y && last.r === to.r && last.a === to.a && last.l === to.l) return;
+  node.to = to;
+  if (instant) {
+    Object.assign(node, to);
+    node.start = 0;
+    return;
+  }
+  node.from = { x: node.x, y: node.y, r: node.r, a: node.a, l: node.l };
+  // 长距离移动走弧线
+  const dx = to.x - node.x;
+  const dy = to.y - node.y;
+  const bend = Math.hypot(dx, dy) > 40 ? 0.22 : 0;
+  node.cx = Math.min(size.width - 6, Math.max(6, (node.x + to.x) / 2 - dy * bend));
+  node.cy = Math.min(size.height - 6, Math.max(6, (node.y + to.y) / 2 + dx * bend));
+  node.start = now + delay;
+}
+
+// ---- 绘制 ----
+
+function step(now) {
+  let moving = false;
+  for (const n of nodes.values()) {
+    if (!n.start) continue;
+    const t = (now - n.start) / DURATION;
+    if (t >= 1) {
+      Object.assign(n, n.to);
+      n.start = 0;
+      continue;
+    }
+    moving = true;
+    if (t <= 0) continue;
+    const e = easeInOut(t);
+    const u = 1 - e;
+    const { from, to } = n;
+    n.x = u * u * from.x + 2 * u * e * n.cx + e * e * to.x;
+    n.y = u * u * from.y + 2 * u * e * n.cy + e * e * to.y;
+    n.r = from.r + (to.r - from.r) * e;
+    n.a = from.a + (to.a - from.a) * e;
+    n.l = from.l + (to.l - from.l) * e;
+  }
+  const pulsing = draw(now);
+  frame = moving || (pulsing && !reducedMotion()) ? requestAnimationFrame(step) : 0;
+}
+
+function start() {
+  if (!frame) frame = requestAnimationFrame(step);
+}
+
+const circle = (path, x, y, r) => {
+  path.moveTo(x + r, y);
+  path.arc(x, y, r, 0, TAU);
+};
+
+function styleOf(node) {
+  const mark = props.marks.get(node.id);
+  if (node.picked) return mark === 'failed' ? 'failed' : 'off';
+  if (mark === 'todo') return 'faint';
+  if (mark === 'protected' || mark === 'failed') return mark;
+  return 'soft';
+}
+
+function paint(style, path) {
+  if (style === 'soft' || style === 'faint') {
+    ctx.fillStyle = colors[style];
+    ctx.fill(path);
+  } else if (style === 'mark') {
+    ctx.fillStyle = colors.mark;
+    ctx.fill(path);
+    ctx.strokeStyle = colors.ring;
+    ctx.lineWidth = Math.max(0.75, pitch * 0.09);
+    ctx.stroke(path);
+  } else {
+    ctx.strokeStyle = colors[style === 'failed' ? 'danger' : 'soft'];
+    ctx.lineWidth = Math.max(1, pitch * 0.12);
+    ctx.stroke(path);
+  }
+}
+
+const inset = (style, r) => (style === 'protected' || style === 'off' || style === 'failed' ? Math.max(0, r - Math.max(1, pitch * 0.12) / 2) : r);
+
+function draw(now = performance.now()) {
+  ctx.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);
+  ctx.clearRect(0, 0, size.width, size.height);
+  const batch = {};
+  const running = [];
+  for (const n of nodes.values()) {
+    if (n.a <= 0.01) continue;
+    const style = styleOf(n);
+    if (props.marks.get(n.id) === 'now') running.push(n);
+    if (n.a >= 0.99 && (n.l <= 0.01 || n.l >= 0.99)) {
+      const key = n.l >= 0.99 ? 'mark' : style;
+      circle((batch[key] ??= new Path2D()), n.x, n.y, key === 'mark' ? n.r * 1.2 : inset(key, n.r));
+      continue;
+    }
+    // 过渡中的点单独画
+    if (n.l < 0.99) {
+      ctx.globalAlpha = n.a;
+      const path = new Path2D();
+      circle(path, n.x, n.y, inset(style, n.r));
+      paint(style, path);
+    }
+    if (n.l > 0.01) {
+      ctx.globalAlpha = n.a * n.l;
+      const path = new Path2D();
+      circle(path, n.x, n.y, n.r * (1 + 0.2 * n.l));
+      paint('mark', path);
+    }
+    ctx.globalAlpha = 1;
+  }
+  for (const key of ['faint', 'soft', 'protected', 'off', 'failed', 'mark']) if (batch[key]) paint(key, batch[key]);
+
+  // 正在处理的点向外扩散一圈荧光
+  for (const n of running) {
+    const t = reducedMotion() ? 0.4 : (now % 900) / 900;
+    ctx.globalAlpha = 1 - t * 0.8;
+    ctx.strokeStyle = colors.mark;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(n.x, n.y, n.r + 2 + t * 9, 0, TAU);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  for (const n of [hovered, props.hot && nodes.get(props.hot)]) {
+    if (!n || n.a < 0.5) continue;
+    ctx.strokeStyle = colors.solid;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(n.x, n.y, n.r * 1.2 + 3.5, 0, TAU);
+    ctx.stroke();
+  }
+  return running.length > 0;
+}
+
+function recolor() {
+  const names = { solid: '--dot', soft: '--dot-soft', faint: '--dot-faint', danger: '--danger', mark: '--mark', ring: '--dot-ring' };
+  for (const [key, name] of Object.entries(names)) {
+    probe.value.style.color = `var(${name})`;
+    colors[key] = getComputedStyle(probe.value).color;
+  }
+  if (size.width) draw();
+}
+
+function resize() {
+  const box = root.value.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  const width = Math.round(box.width);
+  const height = Math.round(box.height);
+  if (!width || !height || (width === size.width && height === size.height && dpr === size.dpr)) return;
+  size = { width, height, dpr };
+  canvas.value.width = Math.round(width * dpr);
+  canvas.value.height = Math.round(height * dpr);
+  layout();
+  draw();
+}
+
+// ---- 指针 ----
+
+function nodeAt(event) {
+  const box = canvas.value.getBoundingClientRect();
+  const x = event.clientX - box.left;
+  const y = event.clientY - box.top;
+  let best = null;
+  let distance = Math.max(7, pitch / 2 + 2) ** 2;
+  for (const n of nodes.values()) {
+    if (n.a < 0.5) continue;
+    const d = (n.x - x) ** 2 + (n.y - y) ** 2;
+    if (d <= distance) {
+      best = n;
+      distance = d;
+    }
+  }
+  return best;
+}
+
+function setHover(node, at = node) {
+  if (node === hovered) return;
+  hovered = node;
+  const text = node ? props.describe(node.id) : '';
+  tip.value = text
+    ? { x: at.x, y: at.y - at.r - 10, text, align: at.x < 120 ? 'left' : at.x > size.width - 120 ? 'right' : 'center' }
+    : null;
+  if (!frame) draw();
+}
+
+// ---- 键盘 ----
+
+/** 可选的点：命中区在前，各区内按从上到下、从左到右 */
+const ordered = () => [...nodes.values()].filter((n) => n.to?.a > 0).sort((a, b) => b.picked - a.picked || a.to.y - b.to.y || a.to.x - b.to.x);
+
+function point(node) {
+  if (!node || !(node.to?.a > 0)) return;
+  cursor = node.id;
+  hovered = null;
+  setHover(node, node.to);
+  spoken.value = props.describe(node.id);
+}
+
+function onFocus() {
+  // 鼠标点击带来的焦点不显示键盘选中
+  if (!canvas.value.matches(':focus-visible')) return;
+  const node = nodes.get(cursor);
+  point(node?.to?.a > 0 ? node : ordered()[0]);
+}
+
+function enterZone(key) {
+  const first = ordered().find((n) => n.picked === (key === 'picked'));
+  if (!first) return;
+  cursor = first.id;
+  canvas.value.focus({ focusVisible: true });
+  point(first);
+}
+
+function onKeydown(event) {
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  const list = ordered();
+  const at = list.findIndex((n) => n.id === cursor);
+  const now = list[at];
+  let next;
+  if (event.key === 'Enter' || event.key === ' ') {
+    if (now) emit('dot', now.id);
+  } else if (event.key === 'ArrowLeft') next = list[Math.max(0, at - 1)];
+  else if (event.key === 'ArrowRight') next = list[Math.min(list.length - 1, at + 1)];
+  else if (event.key === 'Home') next = list[0];
+  else if (event.key === 'End') next = list.at(-1);
+  else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+    // 同一区里最近一行中横向最接近的点
+    const sign = event.key === 'ArrowUp' ? -1 : 1;
+    const gap = (n) => (n.to.y - now.to.y) * sign * 1e4 + Math.abs(n.to.x - now.to.x);
+    next = now ? list.filter((n) => n.picked === now.picked && (n.to.y - now.to.y) * sign > 0.5).sort((a, b) => gap(a) - gap(b))[0] : list[0];
+  } else return;
+  event.preventDefault();
+  point(next);
+}
+
+function onMove(event) {
+  const node = nodeAt(event);
+  setHover(node);
+  canvas.value.style.cursor = node ? 'pointer' : 'default';
+}
+
+function click(event) {
+  const node = nodeAt(event);
+  if (node) emit('dot', node.id);
+}
+
+// ---- 生命周期 ----
+
+let observer;
+const scheme = window.matchMedia('(prefers-color-scheme: dark)');
+
+watch(() => [props.ids, props.marks, props.lit, props.picked, props.off, props.gone, props.gather], layout);
+watch(() => [props.marks, props.hot], start);
+watch(theme, recolor, { flush: 'post' });
+
+onMounted(() => {
+  ctx = canvas.value.getContext('2d');
+  recolor();
+  observer = new ResizeObserver(resize);
+  observer.observe(root.value);
+  scheme.addEventListener('change', recolor);
+  resize();
+});
+onBeforeUnmount(() => {
+  cancelAnimationFrame(frame);
+  observer.disconnect();
+  scheme.removeEventListener('change', recolor);
+});
+</script>
+
+<template>
+  <div ref="root" class="matrix">
+    <span ref="probe" class="probe" aria-hidden="true" />
+    <canvas
+      ref="canvas"
+      tabindex="0"
+      role="application"
+      :aria-label="`关注点阵：${zones.map((z) => `${z.label} ${z.count}`).join('，')}。方向键选择，回车查看`"
+      @mousemove="onMove"
+      @mouseleave="setHover(null)"
+      @click="click"
+      @focus="onFocus"
+      @blur="setHover(null)"
+      @keydown="onKeydown"
+    />
+    <button
+      v-for="zone in zones"
+      :key="zone.key"
+      type="button"
+      class="zone"
+      :style="{ transform: `translate(${zone.x}px, ${zone.y}px)` }"
+      :aria-label="`选择${zone.label}里的点，共 ${zone.count} 人`"
+      :disabled="!zone.count"
+      @click="enterZone(zone.key)"
+    >
+      <AnimatedNumber class="count" :value="zone.count" />
+      <span class="name swipe" :class="{ 'is-on': zone.key === 'picked' }">{{ zone.label }}</span>
+    </button>
+    <p class="sr-only" aria-live="polite">{{ spoken }}</p>
+    <p v-if="tip" class="tip" :class="tip.align" :style="{ left: `${tip.x}px`, top: `${tip.y}px` }">{{ tip.text }}</p>
+  </div>
+</template>
+
+<style scoped>
+.matrix {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+.probe {
+  display: none;
+}
+canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.zone {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+  border-radius: var(--r-control);
+  white-space: nowrap;
+  transition: transform var(--t-dots) var(--ease);
+}
+.zone:disabled {
+  cursor: default;
+}
+.count {
+  font-size: 24px;
+  font-weight: 800;
+}
+.name {
+  padding: 0 var(--s1);
+  color: var(--text-2);
+}
+.tip {
+  position: absolute;
+  z-index: 2;
+  max-width: 240px;
+  overflow: hidden;
+  padding: var(--s1) var(--s2);
+  border-radius: var(--r-control);
+  background: var(--text);
+  color: var(--bg);
+  font-size: var(--fs-aux);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform: translate(-50%, -100%);
+  pointer-events: none;
+}
+.tip.left {
+  transform: translate(-12px, -100%);
+}
+.tip.right {
+  transform: translate(calc(-100% + 12px), -100%);
+}
+</style>
