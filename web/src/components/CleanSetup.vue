@@ -1,7 +1,7 @@
 <script setup>
 // 第一步：逐条勾选条件，参数直接在句子里改。
 import { computed, nextTick, ref } from 'vue';
-import { Check, ChevronDown, ScanSearch, X } from '@lucide/vue';
+import { Check, ChevronDown, Clock, ScanSearch, X } from '@lucide/vue';
 import SegmentedControl from './SegmentedControl.vue';
 import UiButton from './UiButton.vue';
 import UiSwitch from './UiSwitch.vue';
@@ -22,13 +22,15 @@ const props = defineProps({
   whitelistCount: Number,
   /** {requests, seconds}，均为 [最少, 最多] */
   estimate: Object,
-  /** 关注正在同步时：{read, total}，本次只扫描已读到的人 */
+  /** 关注正在同步时：{read, total}，可以等同步完自动扫描，也可以先扫描已读到的人 */
   reading: Object,
   busy: Boolean,
   previewPending: Boolean,
   previewError: String,
 });
 const emit = defineEmits(['start', 'words', 'reset-words']);
+/** 扫描完不审核，直接取关 */
+const direct = defineModel('direct', { type: Boolean });
 
 /** 句子由文字与参数拼成 */
 const ROWS = [
@@ -182,6 +184,9 @@ const partial = computed(() => props.draft.conditions.some(atLeast));
         <UiSwitch v-model="draft.protectMutual">保留互相关注的人</UiSwitch>
         <span class="count">{{ formatNumber(mutualCount) }}</span>
       </div>
+      <div class="line">
+        <UiSwitch v-model="direct">扫描完直接取关<span class="aux">（不审核）</span></UiSwitch>
+      </div>
       <div class="line muted">
         <span>白名单里的人始终保留</span>
         <span class="count">{{ formatNumber(whitelistCount) }}</span>
@@ -190,7 +195,7 @@ const partial = computed(() => props.draft.conditions.some(atLeast));
 
     <footer>
       <p class="summary" aria-live="polite">
-        <span v-if="reading" class="aux reading">关注还在同步，本次只扫描已读到的 {{ formatNumber(reading.read) }} 人<template v-if="reading.total">（共 {{ formatNumber(reading.total) }}）</template></span>
+        <span v-if="reading" class="aux reading">关注还在同步，已读到 {{ formatNumber(reading.read) }}<template v-if="reading.total"> / {{ formatNumber(reading.total) }}</template> 人</span>
         <template v-if="problem">{{ problem }}</template>
         <template v-else-if="previewError">{{ previewError }}</template>
         <template v-else-if="previewPending">正在计算本地预览</template>
@@ -200,7 +205,10 @@ const partial = computed(() => props.draft.conditions.some(atLeast));
           >
         </template>
       </p>
-      <UiButton class="go" variant="solid" :icon="ScanSearch" :loading="busy" :disabled="Boolean(problem)" @click="emit('start')">开始扫描</UiButton>
+      <div class="go">
+        <UiButton v-if="reading" variant="solid" :icon="Clock" :loading="busy" :disabled="Boolean(problem)" @click="emit('start', true)">同步完自动扫描</UiButton>
+        <UiButton :variant="reading ? 'soft' : 'solid'" :icon="ScanSearch" :loading="busy" :disabled="Boolean(problem) || reading?.read === 0" @click="emit('start', false)">{{ reading ? '先扫描已读到的' : '开始扫描' }}</UiButton>
+      </div>
     </footer>
   </div>
 </template>
@@ -401,6 +409,11 @@ footer {
   font-size: var(--fs-head);
 }
 .go {
+  display: grid;
+  flex: none;
+  gap: var(--s2);
+}
+.go > :first-child {
   height: 44px;
   padding: 0 var(--s5);
   font-size: var(--fs-lead);

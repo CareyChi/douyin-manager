@@ -173,9 +173,11 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
     setImmediate(()=>{
       scheduled=false; if(closed) return;
       const guarded=new Set(sql("SELECT account_id,json_extract(state,'$.guard') AS guard FROM jobs WHERE status='paused' AND json_extract(state,'$.guard')<>0").all().map(r=>r.account_id+' '+(r.guard===1?'all':r.guard)));
-      for(const r of sql("SELECT id,account_id,type FROM jobs WHERE status='queued' ORDER BY rowid").all()){
+      for(const r of sql("SELECT id,account_id,type,params,created_at FROM jobs WHERE status='queued' ORDER BY rowid").all()){
         const h=handlers.get(r.type);
         if(!h || workers.has(r.id)) continue;
+        // 还在等前提条件的任务不占通道，每次有任务结束时再看。
+        if(h.ready && !h.ready(db,{...r,params:JSON.parse(r.params)})) continue;
         // 同一账号的同步、检查、操作各走一条通道，互不等待；通道内仍逐个执行。
         const key=r.account_id, lane=h.lane??h.kind;
         if(lanes.has(key+' '+lane)) continue;
@@ -383,6 +385,7 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
       const finished=sql('SELECT status,failed FROM jobs WHERE id=?').get(id);
       if(finished?.status==='running'){
         const failed=finished.failed; setStatus(id,failed?'failed':'done',failed?`有 ${failed} 条执行失败`:null); event(id);
+        h.finish?.(ctx);
       }
     } catch(e) {
       const cur=sql('SELECT account_id,status FROM jobs WHERE id=?').get(id);

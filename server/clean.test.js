@@ -242,3 +242,32 @@ test('同一作品重复返回只算一条依据',async t=>{
   f.db.users.put({sec_uid:'u',signature:'日常'});
   assert.equal((await f.run()).snapshot.status,'clear');
 });
+
+test('同步完自动扫描：设好条件后一直等到关注完整同步；直接取关只针对命中且未受保护的人，重试不重复',async t=>{
+  const db=openDb(':memory:');t.after(()=>db.close());
+  db.accounts.put({id:'a',mode:'profile',sec_uid:'owner-a'});
+  const until=async f=>{for(let i=0;i<200;i++){if(f())return;await new Promise(r=>setTimeout(r,5));}assert.fail('等待超时');};
+  const add=(id,extra)=>{db.users.put({sec_uid:id,nickname:id});db.user_rel.put({account_id:'a',kind:'following',sec_uid:id,follower_status:0,mutual:0,...extra});};
+  const session={isDemo:true,request:async()=>({status_code:0,user:{sec_uid:'owner-a'}})};
+  const queue=createQueue({db,demo:true,getSession:async()=>session});t.after(()=>queue.close());
+  let go,ok=false;const removed=[];
+  queue.register('sync',{kind:'read',lane:'sync',async run(){await new Promise(r=>{go=r;});if(!ok)throw Error('读取失败');db.markSynced('a','following',Math.floor(Date.now()/1000));}});
+  queue.register('unfollow',{kind:'write',async run(ctx,{target_id}){removed.push(target_id);db.user_rel.remove('a','following',target_id);}});
+  registerClean(queue);
+  add('one');
+  const sync=queue.create({account:'a',type:'sync',targets:['following'],params:{kinds:['following']}}).id;
+  await until(()=>go);
+  const params={conditions:['notFollowingBack'],protectMutual:true};
+  const later=queue.create({account:'a',type:'scan',targets:[],params:{...params,afterSync:true,autoUnfollow:true}}).id;
+  // 等待中的不占通道，另一次扫描照常进行
+  const now=queue.create({account:'a',type:'scan',targets:[],params}).id;
+  await until(()=>queue.get(now).status==='done');assert.equal(queue.get(now).total,1);assert.equal(queue.get(later).status,'queued');
+  go();go=null;await until(()=>queue.get(sync).status==='failed');
+  await new Promise(r=>setTimeout(r,20));assert.equal(queue.get(later).status,'queued','没同步完就继续等');assert.deepEqual(removed,[]);
+  add('two');add('friend',{mutual:1});add('kept');db.whitelist.set('a','kept',true);
+  ok=true;queue.retry(sync);await until(()=>go);go();
+  await until(()=>queue.list().rows.some(j=>j.type==='unfollow'&&j.status==='done'));
+  assert.equal(queue.get(later).total,4);assert.deepEqual(removed.sort(),['one','two']);
+  const job=queue.list().rows.find(j=>j.type==='unfollow');assert.deepEqual(job.params,{protectMutual:true,scan:later});
+  assert.throws(()=>queue.create({account:'a',type:'scan',params:{...params,autoUnfollow:'yes'}}),/参数无效/);
+});

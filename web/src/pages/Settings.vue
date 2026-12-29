@@ -58,6 +58,8 @@ async function load() {
   }
 }
 load();
+const version = ref('');
+api.health().then((h) => (version.value = h.version), () => {});
 onBeforeUnmount(() => Object.values(timers).forEach(clearTimeout));
 
 function flash(key) {
@@ -385,6 +387,7 @@ const setPath = (event) => {
           </SettingRow>
         </div>
       </section>
+      <p v-if="version" class="aux version">版本 {{ version }}</p>
     </div>
   </PageShell>
 </template>
@@ -460,6 +463,10 @@ h2 {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s2);
+}
+.version {
+  padding-top: var(--s4);
+  user-select: text;
 }
 .cooling {
   display: grid;

@@ -13,7 +13,7 @@ import UiImage from '../components/UiImage.vue';
 import { accountName, autoConnecting, flow, MODE_LABELS, reconnect } from '../components/connectFlow.js';
 import { removeAccount } from '../components/removeAccount.js';
 import { api } from '../api.js';
-import { account, accounts, isSyncing, jobAction, jobList, jobs, loadAccounts } from '../stores.js';
+import { account, accounts, dataGrowth, isSyncing, jobAction, jobList, jobs, loadAccounts } from '../stores.js';
 import { syncProgress } from '../components/jobUtils.js';
 import { pickSync } from '../components/syncPicker.js';
 import { formatAgo, formatDuration, formatNumber, JOB_LABELS, JOB_STATUS } from '../format.js';
@@ -74,6 +74,13 @@ watch(
   { immediate: true },
 );
 watch(() => [jobs.revision, account.value?.last_sync_at, account.value?.connected], load);
+// 同步途中点阵、收藏夹等随读到的内容更新
+let grownAt = 0;
+watch(() => [...LEFT, ...RIGHT].map(({ key }) => dataGrowth(accounts.currentId, key)).join(), () => {
+  if (Date.now() - grownAt < 3000) return;
+  grownAt = Date.now();
+  load();
+});
 
 const state = computed(() => {
   if (accounts.error || error.value) return 'error';

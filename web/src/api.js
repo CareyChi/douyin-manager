@@ -114,6 +114,7 @@ export const api = {
   cancelJob: (id) => post(`/api/jobs/${seg(id)}/cancel`),
   retryJob: (id) => post(`/api/jobs/${seg(id)}/retry`),
 
+  health: () => get('/api/health'),
   settings: () => get('/api/settings'),
   saveSettings: (body) => request('PUT', '/api/settings', { body }),
 };

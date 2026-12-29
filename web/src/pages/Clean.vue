@@ -6,6 +6,7 @@ import CleanReview from '../components/CleanReview.vue';
 import CleanRun from '../components/CleanRun.vue';
 import CleanScan from '../components/CleanScan.vue';
 import CleanSetup from '../components/CleanSetup.vue';
+import CleanWaiting from '../components/CleanWaiting.vue';
 import PageShell from '../components/PageShell.vue';
 import ScanMatrix from '../components/ScanMatrix.vue';
 import StateView from '../components/StateView.vue';
@@ -338,7 +339,7 @@ const estimate = computed(() => (settings.value && saved.conditions.length ? est
 // 名单可能上万人，隔一会儿补一次
 let quietAt = 0;
 watch(() => dataGrowth(accountId.value, 'following'), () => {
-  if (stage.value !== 'setup' || awaitingRevision.value || peopleRefreshing.value || Date.now() - quietAt < 5000) return;
+  if ((stage.value !== 'setup' && !waiting.value) || awaitingRevision.value || peopleRefreshing.value || Date.now() - quietAt < 5000) return;
   quietAt = Date.now();
   loadPeople(true);
 });
@@ -358,13 +359,47 @@ async function startScan(params) {
   });
   starting.value = false;
 }
-function start() {
+/** 扫描完不经审核直接取关；影响大，不记住，每次重新打开 */
+const direct = ref(false);
+watch([accountId, stage], () => (direct.value = false));
+/** 已设好条件，正等关注同步完 */
+const waiting = computed(() => stage.value === 'scan' && scanJob.value.status === 'queued' && Boolean(scanJob.value.params.afterSync));
+async function leaveWaiting() {
+  const { id } = scanJob.value;
+  if (!(await jobAction.cancel(id))) return false;
+  saved.dismissedScan = id;
+  return true;
+}
+async function scanNow() {
+  const { afterSync: _afterSync, ...params } = scanJob.value.params;
+  if (await leaveWaiting()) await startScan(params);
+}
+
+async function start(afterSync = false) {
   const { conditions, mode, days, minFollowers, protectMutual, customKeywords, sensitivity, scanPosts } = saved;
   const params = { conditions: [...conditions], mode, protectMutual, days, minFollowers };
   if (conditions.includes('bio')) Object.assign(params, { keywords: [...words.value], sensitivity, scanPosts });
   if (conditions.includes('keyword')) params.customKeywords = [...customKeywords];
+  if (afterSync) params.afterSync = true;
+  if (direct.value) {
+    const ok = await confirm({
+      title: '扫描完直接取关',
+      message: '命中的人不经审核直接取关，判断可能有误。取关后可以在完成页重新关注。',
+      facts: [['条件', conditions.map((k) => CONDITIONS[k].short).join(mode === 'all' ? ' 且 ' : '、')], ['互相关注的人', protectMutual ? '保留' : '不保留']],
+      confirmText: afterSync ? '同步完自动执行' : '开始',
+      danger: true,
+    });
+    if (!ok) return;
+    params.autoUnfollow = true;
+  }
   startScan(params);
 }
+
+/** 重新扫描的结果先给人看，不沿用“直接取关” */
+const rescan = () => {
+  const { afterSync: _afterSync, autoUnfollow: _autoUnfollow, ...params } = scanJob.value.params;
+  return startScan(params);
+};
 
 function chooseAgain() {
   const params = scanJob.value.params;
@@ -457,7 +492,7 @@ function closeRun() {
 
 // 审核结果为 0 时不分命中区；连名单都没有时沿用宽点阵布局
 const noHits = computed(() => stage.value === 'review' && scan.loaded.value && !hits.value.length);
-const gather = computed(() => stage.value !== 'setup' && !noHits.value);
+const gather = computed(() => stage.value !== 'setup' && !noHits.value && !waiting.value);
 const layout = computed(() => (noHits.value && !unknown.value.length ? 'bare' : stage.value));
 const litIds = computed(() => (stage.value === 'setup' ? matched.value : new Set()));
 const marks = computed(() => {
@@ -530,7 +565,7 @@ const state = computed(() => {
   if (!peopleReady.value || !jobsReady.value || !settings.value || (stage.value === 'review' && peopleStale.value)) return 'loading';
   if (stage.value === 'setup') {
     if (!connected.value) return 'unauthorized';
-    if (!people.value.length) return 'empty';
+    if (!people.value.length && !followingSync.value) return 'empty';
   }
   return 'ready';
 });
@@ -676,11 +711,13 @@ onBeforeUnmount(offOpen);
             :preview-error="previewError"
             @words="editedWords = $event"
             @reset-words="editedWords = null"
+            v-model:direct="direct"
             @start="start"
           />
 
           <div v-else-if="stage === 'scan'">
-            <CleanScan :job="scanJob" :hits="hits" :processed="processed" :unknown="unknown.length" />
+            <CleanWaiting v-if="waiting" :job="scanJob" :read="people.length" :sync="followingSync" @now="scanNow" @back="leaveWaiting" />
+            <CleanScan v-else :job="scanJob" :hits="hits" :processed="processed" :unknown="unknown.length" />
           </div>
 
           <div v-else-if="stage === 'run'">
@@ -693,7 +730,7 @@ onBeforeUnmount(offOpen);
             <p v-else-if="!scan.loaded.value" class="muted" role="status">正在读取扫描结果</p>
             <StateView v-else-if="interrupted && !processed" compact kind="error" title="扫描中断" :message="scanJob.message">
               <span class="buttons">
-                <UiButton variant="solid" :loading="starting" @click="startScan(scanJob.params)">重新扫描</UiButton>
+                <UiButton variant="solid" :loading="starting" @click="rescan">重新扫描</UiButton>
                 <UiButton @click="chooseAgain">重新选条件</UiButton>
               </span>
             </StateView>
@@ -707,7 +744,7 @@ onBeforeUnmount(offOpen);
                   <span v-if="interrupted && scanJob.status === 'failed' && scanJob.message" class="message">{{ scanJob.message }}</span>
                 </p>
                 <span class="buttons">
-                  <UiButton v-if="interrupted" size="sm" variant="solid" :loading="starting" @click="startScan(scanJob.params)">重新扫描</UiButton>
+                  <UiButton v-if="interrupted" size="sm" variant="solid" :loading="starting" @click="rescan">重新扫描</UiButton>
                   <UiButton size="sm" @click="chooseAgain">重新选条件</UiButton>
                 </span>
               </header>

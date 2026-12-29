@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import os from 'node:os';
@@ -11,6 +12,7 @@ import { registerSync } from './sync.js';
 import { registerClean } from './clean.js';
 import { registerWrites } from './douyin.js';
 
+const {version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
 const DIST=path.resolve(import.meta.dirname,'../dist');
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon','.woff2':'font/woff2'};
 const clients=new Set();
@@ -191,7 +193,7 @@ export async function createApp({demo=false,port=5178,dataDir=process.env.DM_DAT
       const ok=data=>send(res,200,{data});
       if(!p.startsWith('/api/')){if(m!=='GET')throw err(405,'方法不允许');return await staticFile(p,res);}
       if(closing)throw err(503,'服务正在关闭');
-      if(p==='/api/health'&&m==='GET')return ok({ok:true,app:'douyin-manager',demo});
+      if(p==='/api/health'&&m==='GET')return ok({ok:true,app:'douyin-manager',version,demo});
       if(p==='/api/events'&&m==='GET'){res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-cache, no-transform','Connection':'keep-alive','X-Accel-Buffering':'no'});res.write(': connected\n\n');clients.add(res);
         const t=setInterval(()=>res.write(': keepalive\n\n'),25000);t.unref();res.on('close',()=>{clearInterval(t);clients.delete(res);});return;}
       if(p==='/api/accounts'&&m==='GET')return ok(db.accounts.list().map(showAccount));
@@ -295,7 +297,11 @@ async function main(){
   server.on('request',starting);
   try{await new Promise((ok,fail)=>{server.once('error',fail);server.listen(port,'127.0.0.1',ok);});}
   catch(e){if(e.code==='EADDRINUSE'&&open){let health;try{health=await (await fetch(url+'/api/health',{redirect:'error',signal:AbortSignal.timeout(2000)})).json();}catch{}
-    if(health?.data?.app==='douyin-manager'&&health.data.demo===demo){openPage(url);return;}}throw e;}
+    if(health?.data?.app==='douyin-manager'&&health.data.demo===demo){
+      if(health.data.version===version){openPage(url);return;}
+      // 直接打开会看到另一个版本的页面，误以为新版没有生效。
+      console.error(`另一个版本（${health.data.version??'旧版'}）还在运行。请先关闭它的命令行窗口，再打开这个版本（${version}）。`);process.exitCode=1;return;
+    }}throw e;}
   let app;
   try{app=await createApp({port,demo,server,devProxy:process.argv.includes('--dev-proxy')||process.env.DM_DEV_PROXY==='1'});server.removeListener('request',starting);}
   catch(e){server.close();throw e;}

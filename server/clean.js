@@ -160,6 +160,9 @@ async function detail(ctx,sec_uid,edge,rules,now) {
   return {user,profilePatch,edgePatch};
 }
 
+// 关注列表是否还有没读完的同步。
+const syncingFollowing=(db,account)=>Boolean(db.raw.prepare(`SELECT 1 FROM jobs j JOIN job_items i ON i.job_id=j.id WHERE j.account_id=? AND j.type='sync' AND j.status IN ('running','queued','paused') AND i.target_id='following' AND i.status IN ('pending','running') UNION ALL SELECT 1 FROM jobs WHERE account_id=? AND type='sync' AND status IN ('running','queued','paused') AND prepared=0 AND COALESCE(json_extract(params,'$.kinds'),'["following"]') LIKE '%"following"%' LIMIT 1`).get(account,account));
+
 export function registerClean(queue) {
   const compiled = new WeakMap(), batches=new WeakMap();
   function rules(ctx) {
@@ -167,7 +170,23 @@ export function registerClean(queue) {
     return compiled.get(ctx);
   }
   queue.register('scan', {kind:'read',
+    // afterSync：等关注完整同步一次再开始；同步暂停、失败或取消时继续等。
+    ready(db,{account_id,params,created_at}){
+      if(!params.afterSync) return true;
+      const at=db.syncedAt(account_id,'following');
+      return at>=created_at || !syncingFollowing(db,account_id) && fresh(at,Math.floor(Date.now()/1000));
+    },
+    // autoUnfollow：不经审核，扫描完直接为命中的人建取关任务。重试后再次结束时只补新命中的。
+    finish(ctx){
+      if(ctx.params.autoUnfollow!==true) return;
+      const {db,account,jobId}=ctx, protectMutual=ctx.params.protectMutual!==false;
+      const taken=new Set(db.raw.prepare("SELECT t.value AS id FROM jobs j,json_each(j.targets) t WHERE j.account_id=? AND j.type='unfollow' AND json_extract(j.params,'$.scan')=?").all(account,jobId).map(r=>r.id));
+      const targets=db.raw.prepare("SELECT target_id AS id FROM job_items WHERE job_id=? AND status='done' AND json_extract(snapshot,'$.status')='hit' ORDER BY rowid").all(jobId).map(r=>r.id)
+        .filter(id=>!taken.has(id) && db.user_rel.get(account,'following',id) && !protectionReason(db,account,id,{protectMutual}));
+      if(targets.length) queue.create({account,type:'unfollow',targets,params:{protectMutual,scan:jobId}});
+    },
     freezeParams(params,db){
+      for(const k of ['afterSync','autoUnfollow']) if(params[k]!=null && typeof params[k]!=='boolean') throw Error('清理条件参数无效');
       const keywords=params.keywords??db.settings.get('keywords')??[];
       return {...params,keywords:structuredClone(keywords)};
     },
@@ -176,7 +195,7 @@ export function registerClean(queue) {
       // 24 小时内完整同步过就不再重读；执行取关前仍会逐个核对关系。
       // 关注正在同步时只扫描已经读到的人，不等它读完，也不另外再读一遍。
       const {raw}=ctx.db;
-      if(raw.prepare("SELECT 1 FROM jobs j JOIN job_items i ON i.job_id=j.id WHERE j.account_id=? AND j.type='sync' AND j.status IN ('running','queued','paused') AND i.target_id='following' AND i.status IN ('pending','running') LIMIT 1").get(ctx.account)){
+      if(syncingFollowing(ctx.db,ctx.account)){
         if(!raw.prepare("SELECT 1 FROM user_rel WHERE account_id=? AND kind='following' LIMIT 1").get(ctx.account)) throw Error('关注列表还没有读到内容，请稍后再扫描');
       }else if(!fresh(ctx.db.syncedAt(ctx.account,'following'),Math.floor(Date.now()/1000))) await syncFollowing(ctx);
       ctx.checkpoint();
