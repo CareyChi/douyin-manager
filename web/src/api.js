@@ -111,6 +111,8 @@ export const api = {
   resumeJob: (id) => post(`/api/jobs/${seg(id)}/resume`),
   /** 不等限流冷却结束 */
   skipCooldown: (id) => post(`/api/jobs/${seg(id)}/skip-cooldown`),
+  /** 任务结束前修改参数，目前只有扫描的 autoUnfollow */
+  updateJob: (id, params) => request('PUT', `/api/jobs/${seg(id)}`, { body: { params } }),
   cancelJob: (id) => post(`/api/jobs/${seg(id)}/cancel`),
   retryJob: (id) => post(`/api/jobs/${seg(id)}/retry`),
 

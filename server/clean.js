@@ -169,7 +169,7 @@ export function registerClean(queue) {
     if (!compiled.has(ctx)) compiled.set(ctx, compile(ctx.params, ctx.db.settings.get('keywords') ?? []));
     return compiled.get(ctx);
   }
-  queue.register('scan', {kind:'read',
+  queue.register('scan', {kind:'read', editable:['autoUnfollow'],
     // afterSync：等关注完整同步一次再开始；同步暂停、失败或取消时继续等。
     ready(db,{account_id,params,created_at}){
       if(!params.afterSync) return true;
@@ -178,8 +178,10 @@ export function registerClean(queue) {
     },
     // autoUnfollow：不经审核，扫描完直接为命中的人建取关任务。重试后再次结束时只补新命中的。
     finish(ctx){
-      if(ctx.params.autoUnfollow!==true) return;
-      const {db,account,jobId}=ctx, protectMutual=ctx.params.protectMutual!==false;
+      const {db,account,jobId}=ctx;
+      // 扫描途中可以改，以结束时的为准。
+      if(db.raw.prepare("SELECT json_extract(params,'$.autoUnfollow') AS v FROM jobs WHERE id=?").get(jobId).v!==1) return;
+      const protectMutual=ctx.params.protectMutual!==false;
       const taken=new Set(db.raw.prepare("SELECT t.value AS id FROM jobs j,json_each(j.targets) t WHERE j.account_id=? AND j.type='unfollow' AND json_extract(j.params,'$.scan')=?").all(account,jobId).map(r=>r.id));
       const targets=db.raw.prepare("SELECT target_id AS id FROM job_items WHERE job_id=? AND status='done' AND json_extract(snapshot,'$.status')='hit' ORDER BY rowid").all(jobId).map(r=>r.id)
         .filter(id=>!taken.has(id) && db.user_rel.get(account,'following',id) && !protectionReason(db,account,id,{protectMutual}));

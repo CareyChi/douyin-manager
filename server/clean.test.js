@@ -271,3 +271,40 @@ test('同步完自动扫描：设好条件后一直等到关注完整同步；�
   const job=queue.list().rows.find(j=>j.type==='unfollow');assert.deepEqual(job.params,{protectMutual:true,scan:later});
   assert.throws(()=>queue.create({account:'a',type:'scan',params:{...params,autoUnfollow:'yes'}}),/参数无效/);
 });
+
+test('扫描途中可以打开或关闭直接取关，以结束时为准；重启后从原进度继续；其他参数和已结束的任务不能改',async t=>{
+  const db=openDb(':memory:');t.after(()=>db.close());
+  db.accounts.put({id:'a',mode:'profile',sec_uid:'owner-a'});
+  const until=async f=>{for(let i=0;i<200;i++){if(f())return;await new Promise(r=>setTimeout(r,5));}assert.fail('等待超时');};
+  for(let i=0;i<45;i++){db.users.put({sec_uid:'u'+i,nickname:'n'+i});db.user_rel.put({account_id:'a',kind:'following',sec_uid:'u'+i,pos:i,mutual:0});}
+  db.markSynced('a','following',Math.floor(Date.now()/1000));
+  let release,hold=true;const read=[],removed=[];
+  const session={isDemo:true,request:async(_m,path,{query}={})=>{
+    if(path==='/user/profile/self/')return {status_code:0,user:{sec_uid:'owner-a'}};
+    const id=query.sec_user_id;if(hold&&id==='u25')await new Promise(r=>{release=r;});
+    read.push(id);return {status_code:0,user:{sec_uid:id,nickname:id,aweme_count:0}};}};
+  const start=()=>{const q=createQueue({db,demo:true,getSession:async()=>session});
+    q.register('unfollow',{kind:'write',async run(ctx,{target_id}){removed.push(target_id);db.user_rel.remove('a','following',target_id);}});registerClean(q);return q;};
+  let queue=start();
+  const params={conditions:['zero'],protectMutual:true};
+  const {id}=queue.create({account:'a',type:'scan',targets:[],params});
+  await until(()=>release);const before=queue.get(id);assert.equal(before.done,20);
+  assert.equal(queue.update(id,{autoUnfollow:true}).params.autoUnfollow,true);
+  assert.throws(()=>queue.update(id,{autoUnfollow:'yes'}),/参数无效/);
+  assert.throws(()=>queue.update(id,{conditions:['bio']}),/参数无效/);assert.throws(()=>queue.update(id,{}),/参数无效/);
+  // 暂停后关闭程序，再打开继续
+  queue.pause(id);hold=false;const closing=queue.close();release();await closing;
+  queue=start();t.after(()=>queue.close());
+  assert.equal(queue.get(id).status,'paused');assert.equal(queue.get(id).done,20);
+  queue.resume(id);await until(()=>queue.list().rows.some(j=>j.type==='unfollow'&&j.status==='done'));
+  assert.equal(queue.get(id).total,45);assert.equal(queue.get(id).done,45);assert.equal(removed.length,45);
+  assert.equal(read.filter(x=>x==='u3').length,1,'查过的不重查');
+  assert.throws(()=>queue.update(id,{autoUnfollow:false}),/已结束/);
+  // 开始时打开、途中关闭，结束后不取关
+  for(let i=0;i<3;i++)db.users.put({sec_uid:'v'+i}),db.user_rel.put({account_id:'a',kind:'following',sec_uid:'v'+i,pos:i,mutual:0});
+  release=null;hold=true;db.user_rel.put({account_id:'a',kind:'following',sec_uid:'u25',pos:9,mutual:0,profile_checked_at:0});
+  const second=queue.create({account:'a',type:'scan',targets:[],params:{...params,autoUnfollow:true}}).id;
+  await until(()=>release);queue.update(second,{autoUnfollow:false});release();
+  await until(()=>queue.get(second).status==='done');await new Promise(r=>setTimeout(r,20));
+  assert.equal(queue.list().rows.filter(j=>j.type==='unfollow').length,1);
+});

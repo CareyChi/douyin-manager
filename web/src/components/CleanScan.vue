@@ -6,6 +6,7 @@ import AnimatedNumber from './AnimatedNumber.vue';
 import ProgressBar from './ProgressBar.vue';
 import UiButton from './UiButton.vue';
 import UiImage from './UiImage.vue';
+import UiSwitch from './UiSwitch.vue';
 import { shortReason } from './cleanState.js';
 import { accounts, connectAccount, confirm, jobAction, openUser } from '../stores.js';
 import { formatDuration, formatNumber } from '../format.js';
@@ -19,6 +20,7 @@ const props = defineProps({
   processed: { type: Number, default: 0 },
   unknown: { type: Number, default: 0 },
 });
+defineEmits(['direct']);
 
 const connected = computed(() => isJobConnected(props.job, accounts.list));
 const title = computed(() => {
@@ -98,6 +100,8 @@ const resumeIn = computed(() => {
       <UiButton variant="ghost" :icon="X" @click="cancel">取消扫描</UiButton>
     </div>
 
+    <UiSwitch class="direct" :model-value="Boolean(job.params.autoUnfollow)" @update:model-value="$emit('direct', $event)">扫描完直接取关<span class="aux">（不审核）</span></UiSwitch>
+
     <TransitionGroup tag="ul" name="list" class="feed">
       <li v-for="u in latest" :key="u.sec_uid">
         <button type="button" class="face" :data-avatar="u.sec_uid" :aria-label="`查看 ${u.nickname}`" @click="openUser(u, { list: hits, from: $event.currentTarget })">
@@ -149,6 +153,9 @@ h2 {
   display: flex;
   gap: var(--s2);
   margin-top: var(--s4);
+}
+.direct {
+  margin-top: var(--s5);
 }
 .feed {
   position: relative;

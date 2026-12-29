@@ -375,6 +375,21 @@ async function scanNow() {
   if (await leaveWaiting()) await startScan(params);
 }
 
+const confirmDirect = ({ conditions, mode, protectMutual }, confirmText) =>
+  confirm({
+    title: '扫描完直接取关',
+    message: '命中的人不经审核直接取关，判断可能有误。取关后可以在完成页重新关注。',
+    facts: [['条件', conditions.map((k) => CONDITIONS[k].short).join(mode === 'all' ? ' 且 ' : '、')], ['互相关注的人', protectMutual !== false ? '保留' : '不保留']],
+    confirmText,
+    danger: true,
+  });
+/** 扫描途中改主意：打开要确认，关闭立即生效 */
+async function changeDirect(on) {
+  const { id, params } = scanJob.value;
+  if (on && !(await confirmDirect(params, '打开'))) return;
+  await jobAction.update(id, { autoUnfollow: on });
+}
+
 async function start(afterSync = false) {
   const { conditions, mode, days, minFollowers, protectMutual, customKeywords, sensitivity, scanPosts } = saved;
   const params = { conditions: [...conditions], mode, protectMutual, days, minFollowers };
@@ -382,14 +397,7 @@ async function start(afterSync = false) {
   if (conditions.includes('keyword')) params.customKeywords = [...customKeywords];
   if (afterSync) params.afterSync = true;
   if (direct.value) {
-    const ok = await confirm({
-      title: '扫描完直接取关',
-      message: '命中的人不经审核直接取关，判断可能有误。取关后可以在完成页重新关注。',
-      facts: [['条件', conditions.map((k) => CONDITIONS[k].short).join(mode === 'all' ? ' 且 ' : '、')], ['互相关注的人', protectMutual ? '保留' : '不保留']],
-      confirmText: afterSync ? '同步完自动执行' : '开始',
-      danger: true,
-    });
-    if (!ok) return;
+    if (!(await confirmDirect(params, afterSync ? '同步完自动执行' : '开始'))) return;
     params.autoUnfollow = true;
   }
   startScan(params);
@@ -716,8 +724,8 @@ onBeforeUnmount(offOpen);
           />
 
           <div v-else-if="stage === 'scan'">
-            <CleanWaiting v-if="waiting" :job="scanJob" :read="people.length" :sync="followingSync" @now="scanNow" @back="leaveWaiting" />
-            <CleanScan v-else :job="scanJob" :hits="hits" :processed="processed" :unknown="unknown.length" />
+            <CleanWaiting v-if="waiting" :job="scanJob" :read="people.length" :sync="followingSync" @now="scanNow" @back="leaveWaiting" @direct="changeDirect" />
+            <CleanScan v-else :job="scanJob" :hits="hits" :processed="processed" :unknown="unknown.length" @direct="changeDirect" />
           </div>
 
           <div v-else-if="stage === 'run'">

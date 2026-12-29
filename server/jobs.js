@@ -142,6 +142,15 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
     setState(j.id,'cooldownUntil',null);
     return j.resume_at?resume(j.id):event(j.id);
   }
+  // 任务结束前修改处理器允许中途改的参数（handler.editable），其余参数开始后不变。
+  function update(id,patch) {
+    const j=row(id), h=handlers.get(j.type);
+    if(!isObject(patch) || !Object.keys(patch).length || Object.keys(patch).some(k=>!h?.editable?.includes(k))) throw taskError('任务参数无效');
+    if(closed || finalStates.has(j.status)) throw taskError('任务已结束，不能再修改',409);
+    const params={...j.params,...patch};
+    sql('UPDATE jobs SET params=? WHERE id=?').run(JSON.stringify(h.freezeParams?.(params,db)??params),j.id);
+    return event(j.id);
+  }
   function cancel(id) {
     const j=row(id);
     if(finalStates.has(j.status)) throw taskError('当前状态不能取消',409);
@@ -423,7 +432,7 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
     await Promise.all([...workers.values()].map(w=>w.promise));
   }
   // 状态变为 canceled 后，仍可能有已经发出的请求尚未结算。
-  const api={register,create,pause,pauseAccount,resume,skipCooldown,cancel,retry,list,get,close,isActive:account=>[...lanes].some(k=>k.startsWith(account+' '))};
+  const api={register,create,pause,pauseAccount,resume,skipCooldown,update,cancel,retry,list,get,close,isActive:account=>[...lanes].some(k=>k.startsWith(account+' '))};
   defaultQueue=api;
   return api;
 }

@@ -650,6 +650,12 @@ function handle(method, path, q, body) {
   if ((m = /^\/api\/jobs\/([^/]+)(?:\/(pause|resume|cancel|retry|skip-cooldown))?$/.exec(path))) {
     const job = jobs.find((j) => j.id === m[1]);
     if (!job) throw new HttpError(404, '任务不存在');
+    if (method === 'PUT') {
+      if (FINAL.includes(job.status)) throw new HttpError(409, '任务已结束，不能再修改');
+      Object.assign(job.params, body.params);
+      pushJob(job);
+      return publicJob(job);
+    }
     return m[2] ? control(job, m[2]) : { ...publicJob(job), items: job.items };
   }
   throw new HttpError(404, '接口不存在');

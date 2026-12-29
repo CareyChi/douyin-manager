@@ -255,6 +255,7 @@ export async function createApp({demo=false,port=5178,dataDir=process.env.DM_DAT
       if(p==='/api/jobs'&&m==='GET')return ok(queue.list({...q}).rows);
       r=/^\/api\/jobs\/([^/]+)(?:\/(pause|resume|cancel|retry|skip-cooldown))?$/.exec(p);
       if(r){if(!r[2]&&m==='GET'){const j=queue.get(r[1]);if(!j)throw err(404,'任务不存在');return ok(j);}
+        if(!r[2]&&m==='PUT'){account(queue.get(r[1]).account_id);return ok(queue.update(r[1],(await bodyOf(req)).params));}
         if(r[2]&&m==='POST'){account(queue.get(r[1]).account_id);return ok(await queue[r[2]==='skip-cooldown'?'skipCooldown':r[2]](r[1]));}}
       if(p==='/api/export'&&m==='GET'){const a=account(q.account);valid(['following','follower','work','like','collect','watchlater'].includes(q.kind));
         const data=await (await import('./sync.js')).exportCsv(db,a.id,q.kind,q);res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="'+q.kind+'.csv"','Cache-Control':'no-store'});return res.end(data);}

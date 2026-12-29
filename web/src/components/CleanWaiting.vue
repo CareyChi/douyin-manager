@@ -4,6 +4,7 @@ import { computed } from 'vue';
 import { RefreshCw, ScanSearch, X } from '@lucide/vue';
 import ProgressBar from './ProgressBar.vue';
 import UiButton from './UiButton.vue';
+import UiSwitch from './UiSwitch.vue';
 import { CONDITIONS } from './cleanState.js';
 import { pickSync } from './syncPicker.js';
 import { formatNumber } from '../format.js';
@@ -15,7 +16,7 @@ const props = defineProps({
   /** 进行中的关注同步，没有则为 null */
   sync: Object,
 });
-defineEmits(['now', 'back']);
+defineEmits(['now', 'back', 'direct']);
 
 const progress = computed(() => props.sync?.progress?.following ?? null);
 const hint = computed(() => {
@@ -36,6 +37,7 @@ const joiner = computed(() => (props.job.params.mode === 'all' ? '同时满足' 
     <ul class="picked">
       <li v-for="key in job.params.conditions" :key="key"><span class="swipe is-on">{{ CONDITIONS[key].short }}</span></li>
     </ul>
+    <UiSwitch class="direct" :model-value="Boolean(job.params.autoUnfollow)" @update:model-value="$emit('direct', $event)">扫描完直接取关<span class="aux">（不审核）</span></UiSwitch>
     <div class="controls">
       <UiButton v-if="!sync" variant="solid" :icon="RefreshCw" @click="pickSync('/following')">同步</UiButton>
       <UiButton :icon="ScanSearch" :disabled="!read" @click="$emit('now')">先扫描已读到的</UiButton>
@@ -66,6 +68,9 @@ h2 {
 .picked .swipe {
   display: inline-block;
   padding: 2px 8px;
+}
+.direct {
+  margin-top: var(--s5);
 }
 .controls {
   display: flex;
