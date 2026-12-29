@@ -77,6 +77,20 @@ test('写限流立即暂停同账号；读限流三十分钟后方可继续，�
   queue.pause(r.id);assert.equal(queue.get(r.id).resume_at,null);
   assert.throws(()=>queue.resume(r.id),/冷却/);
 });
+test('连续三次限流后不再自动继续；恢复后又读了五十次以上则重新计数',async t=>{
+  const {db,queue}=setup(t);
+  queue.register('read',{kind:'read',run(){throw Object.assign(Error('读取受限'),{kind:'limited'});}});
+  const limited=async(hits,count,limitReads)=>{
+    const {id}=queue.create({account:'test',type:'read',targets:['r']});
+    db.raw.prepare("UPDATE jobs SET limit_hits=?,state=json_set(state,'$.pace',json(?),'$.limitReads',?) WHERE id=?").run(hits,JSON.stringify({detail:{at:0,count,day:'',today:0}}),limitReads,id);
+    await until(()=>queue.get(id).status==='paused');
+    const out=[db.raw.prepare('SELECT limit_hits n FROM jobs WHERE id=?').get(id).n,queue.get(id).resume_at!=null];
+    queue.cancel(id);db.raw.prepare("UPDATE jobs SET state='{}' WHERE id=?").run(id);return out;
+  };
+  assert.deepEqual(await limited(2,40,0),[3,true]);
+  assert.deepEqual(await limited(3,140,100),[4,false],'恢复后没读多少又被限');
+  assert.deepEqual(await limited(3,200,100),[1,true],'确实恢复过');
+});
 test('写请求并发按账号隔离；当日上限跨任务累计，不重新派发在途写项',async t=>{
   const {db,queue}=setup(t),started=latch(),release=latch(),seen=[];
   db.settings.set('writeDailyLimit',1);

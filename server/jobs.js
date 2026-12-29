@@ -9,7 +9,7 @@ const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const options = {
   writeMinSeconds:3, writeMaxSeconds:8, writeBatchSize:0, writeBatchRestSeconds:0, writeDailyLimit:0,
   readPageMinSeconds:1, readPageMaxSeconds:2, readDetailMinSeconds:1.2, readDetailMaxSeconds:2,
-  readRestEvery:500, readRestSeconds:900,
+  readRestEvery:0, readRestSeconds:900,
 };
 const publicCols='id,account_id,type,params,status,total,done,failed,created_at,finished_at,message,resume_at,'+
   "(SELECT COUNT(*) FROM job_items i WHERE i.job_id=jobs.id AND i.status='failed' AND COALESCE(i.message,'') NOT LIKE '执行结果未知%') AS retryable,json_extract(state,'$.progress') AS progress";
@@ -300,12 +300,14 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
   function restricted(e) { return connectionError(e)||['captcha','banned','limited','daily-limit'].includes(e?.kind); }
   function gate(id,h,e) {
     const j=row(id), limited=e.kind==='limited' && h.kind==='read';
-    const hits=(j.limit_hits||0)+(limited?1:0);
+    // 恢复后又读了 50 次以上，说明限流确实解除过，重新计数；否则长任务累计几次就会停下。
+    const reads=Object.entries(j.state?.pace??{}).reduce((n,[k,p])=>k==='write'?n:n+p.count,0);
+    const hits=(limited&&reads-(j.state?.limitReads??0)>50?0:j.limit_hits||0)+(limited?1:0);
     const until=limited?now()+1800:null;
     const automatic=limited && hits<=3 && !closed && j.status==='running';
     db.tx(()=>{
       setState(id,'guard',true);
-      if(until) setState(id,'cooldownUntil',until);
+      if(until){setState(id,'cooldownUntil',until);setState(id,'limitReads',reads);}
       sql('UPDATE jobs SET limit_hits=? WHERE id=?').run(hits,id);
       setStatus(id,'paused',e.message || '请处理账号状态后继续',automatic?until:null);
     });

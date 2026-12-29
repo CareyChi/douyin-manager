@@ -73,11 +73,14 @@ export function estimateScan(people, { conditions, protectMutual, scanPosts }, s
     const profile = needsProfile && (!cached || !Array.isArray(u.profile_evidence) || (has('zero') && count == null && !terminal));
     let least = Number(profile);
     let most = least;
+    // 只为确认有没有作品时先读作品，看得到作品就不再读资料
+    const worksFirst = !['banned', 'canceled', 'muted'].some(has) && !terminal;
     // 缓存里没存过作品的要重读
     const needsTitles = has('bio') && scanPosts && !bioHits.has(u.sec_uid);
     if ((has('inactive') || needsTitles) && (!fresh(u.works_checked_at) || !Array.isArray(u.recent_posts))) {
       // 资料要重读时，读到之前不知道是否已注销、封禁或没有作品
-      if (profile) most++;
+      if (profile && worksFirst && fresh(u.works_checked_at) && u.recent_posts?.length) least = most = 0;
+      else if (profile) most++;
       else if (!terminal && count !== 0) {
         least++;
         most++;

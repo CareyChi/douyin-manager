@@ -52,7 +52,7 @@ const settings = {
   readPageMaxSeconds: 2,
   readDetailMinSeconds: 1.2,
   readDetailMaxSeconds: 2,
-  readRestEvery: 500,
+  readRestEvery: 0,
   readRestSeconds: 900,
 };
 

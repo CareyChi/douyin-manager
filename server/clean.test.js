@@ -58,7 +58,7 @@ test('保护以账号为单位，互关可关闭，但白名单无法关闭',asy
   assert.equal(protectionReason(f.db,'a','u',{protectMutual:false}),null);
   assert.equal(protectionReason(f.db,'b','u',{protectMutual:false}),'白名单保护');
 });
-test('主页计数优先，低龄置顶不代表停更；同一资料24小时内不重复读取',async t=>{
+test('看得到作品就不再读资料，低龄置顶不代表停更；24小时内不重复读取',async t=>{
   const t0=Math.floor(Date.now()/1000);
   const f=fixture(t,{conditions:['zero','inactive']},(_m,path)=>{
     if(path==='/user/profile/other/')return {status_code:0,user:{sec_uid:'u',uid:'1',aweme_count:3}};
@@ -68,16 +68,28 @@ test('主页计数优先，低龄置顶不代表停更；同一资料24小时内
   });
   f.db.users.put({sec_uid:'u',aweme_count:0});
   assert.equal((await f.run()).snapshot.status,'clear'); assert.equal(f.db.users.get('u').last_post_at,t0-DAY);
-  assert.equal(f.db.users.get('u').aweme_count,3); assert.equal(f.seen.length,0);
-  assert.equal((await f.run()).snapshot.status,'clear'); assert.equal(f.calls.length,2);
-  assert.deepEqual(f.checks,['a','a','a','a']); assert.deepEqual(f.pace,['detail','detail']);
+  assert.equal(f.db.users.get('u').aweme_count,null); assert.equal(f.seen.length,0);
+  assert.equal((await f.run()).snapshot.status,'clear'); assert.deepEqual(f.calls,['/aweme/post/']);
+  assert.deepEqual(f.checks,['a','a','a','a']); assert.deepEqual(f.pace,['detail']);
 });
-test('列表说有作品，资料确认零，且不再取作品页',async t=>{
-  const f=fixture(t,{conditions:['zero','inactive']},()=>({status_code:0,user:{sec_uid:'u',aweme_count:0}}));
+test('看不到作品时由资料确认零；作品接口报对方异常时改看资料，限流照常中断',async t=>{
+  const f=fixture(t,{conditions:['zero','inactive']},(_m,path)=>path==='/aweme/post/'?{status_code:0,has_more:0,aweme_list:[]}:{status_code:0,user:{sec_uid:'u',aweme_count:0}});
   f.db.users.put({sec_uid:'u',aweme_count:67});
   const result=await f.run(); assert.deepEqual(result.snapshot.reasons,['没有发布过作品']);
-  assert.equal(f.calls.length,1); assert.deepEqual(f.seen[0].payload.reasons,['没有发布过作品']);
+  assert.deepEqual(f.calls,['/aweme/post/','/user/profile/other/']); assert.deepEqual(f.seen[0].payload.reasons,['没有发布过作品']);
   assert.equal(f.seen[0].payload.account_id,'a'); assert.equal(f.seen[0].payload.job_id,'j');
+  const odd=fixture(t,{conditions:['zero','inactive']},(_m,path)=>path==='/aweme/post/'?{status_code:9}:{status_code:3170});
+  assert.equal((await odd.run()).snapshot.status,'clear'); assert.ok(odd.db.users.get('u').canceled);
+  const limited=fixture(t,{conditions:['zero','inactive']},()=>({status_code:3009007}));
+  await assert.rejects(limited.run(),{kind:'limited'}); assert.equal(limited.calls.length,1);
+});
+test('须同时满足时，关注列表已能排除的人不发请求；列表过期或没有该字段则照常检查',async t=>{
+  const t0=Math.floor(Date.now()/1000),old={status_code:0,has_more:0,aweme_list:[{aweme_id:'p',create_time:t0-200*DAY}]};
+  const f=fixture(t,{conditions:['inactive','notFollowingBack'],mode:'all',protectMutual:false},()=>old);
+  const set=v=>f.db.user_rel.put({account_id:'a',kind:'following',sec_uid:'u',...v});
+  set({follower_status:1,list_checked_at:t0}); assert.equal((await f.run()).snapshot.status,'clear'); assert.equal(f.calls.length,0);
+  set({follower_status:0}); assert.equal((await f.run()).snapshot.status,'hit'); assert.equal(f.calls.length,1);
+  set({follower_status:1,list_checked_at:t0-2*DAY,works_checked_at:0}); assert.equal((await f.run()).snapshot.status,'clear'); assert.equal(f.calls.length,2);
 });
 test('请求失败即使本地条件匹配也单列未知，限制与取消保持原样',async t=>{
   const f=fixture(t,{conditions:['bio','zero']},()=>({status_code:123}));
@@ -107,7 +119,7 @@ test('同一用户对不同账号可见的作品不同，不能借用另一账�
   let account='a';
   const f=fixture(t,{conditions:['zero','inactive']},(_m,path)=>{
     if(path==='/user/profile/other/')return {status_code:0,user:{sec_uid:'u',aweme_count:account==='a'?3:0}};
-    return {status_code:0,has_more:0,aweme_list:[{aweme_id:'p',create_time:t0-200*DAY}]};
+    return {status_code:0,has_more:0,aweme_list:account==='a'?[{aweme_id:'p',create_time:t0-200*DAY}]:[]};
   });
   assert.deepEqual((await f.run()).snapshot.reasons,['长期未更新']);
   f.db.user_rel.put({account_id:'b',kind:'following',sec_uid:'u',mutual:0});

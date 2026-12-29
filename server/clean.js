@@ -91,6 +91,14 @@ export function protectionReason(db, account, sec_uid, {protectMutual=true, mutu
 
 // 读取期间只构造内存补丁；本批末次核验前不改用户表、关系缓存、命中快照或事件流。
 const present=o=>Object.fromEntries(Object.entries(o).filter(([,v])=>v!=null));
+// 只看关注列表就能确定不符合的条件；列表没有给出的字段不算。
+function ruledOut(u,rules) {
+  const {enabled}=rules, known=v=>v!=null;
+  return enabled.has('notFollowingBack')&&known(u.follower_status)&&!no(u.follower_status) ||
+    enabled.has('private')&&known(u.secret)&&!yes(u.secret) ||
+    enabled.has('business')&&known(u.enterprise)&&known(u.commerce)&&!yes(u.enterprise)&&!yes(u.commerce) ||
+    enabled.has('lowFollowers')&&count(u.follower_count)&&u.follower_count>=rules.minFollowers;
+}
 async function detail(ctx,sec_uid,edge,rules,now) {
   const profileFresh=fresh(edge.profile_checked_at,now);
   const list=fresh(edge.list_checked_at,now)?edge.list_evidence:null;
@@ -102,7 +110,9 @@ async function detail(ctx,sec_uid,edge,rules,now) {
   // 旧版标志没有来源；过期阳性不能跳过复查，亦不能在此次复查之前用作命中。
   const needsProfile=['zero','banned','canceled','muted'].some(k=>enabled.has(k)) ||
     enabled.has('inactive') && (yes(previous?.canceled)||yes(previous?.banned));
-  if(needsProfile && (!profileFresh || !Array.isArray(edge.profile_evidence) || enabled.has('zero') && !count(edge.profile_count) && !terminal(user))){
+  const profileDue=()=>needsProfile && (!profileFresh || !Array.isArray(edge.profile_evidence) || enabled.has('zero') && !count(edge.profile_count) && !terminal(user));
+  const worksFresh=fresh(edge.works_checked_at,now)&&Array.isArray(edge.recent_posts);
+  async function readProfile() {
     await ctx.pace('detail');
     let profile;
     try{profile=await getUser(await ctx.session(),sec_uid);}
@@ -118,12 +128,7 @@ async function detail(ctx,sec_uid,edge,rules,now) {
     Object.assign(edgePatch,present({mutual,follow_status,follower_status}),{profile_evidence:evidence,profile_checked_at:now,profile_count:profile.aweme_count??null});
     Object.assign(user,profilePatch,edgePatch);
   }
-  // 过期标题，以及已确认没有作品或账号不存在时的旧标题，都不能作为依据。
-  if(terminal(user)||user.aweme_count===0||!fresh(edge.works_checked_at,now))user.recent_posts=[];
-  // 昵称和简介已能判断时不再读作品。
-  const needsTitles=enabled.has('bio')&&rules.stance.scanPosts&&!stanceOf({...user,recent_posts:[]},rules).hit;
-  if(!terminal(user)&&(enabled.has('inactive')||needsTitles)&&user.aweme_count!==0&&
-      (!fresh(edge.works_checked_at,now)||!Array.isArray(edge.recent_posts))){
+  async function readWorks() {
     await ctx.pace('detail');
     const page=await listWorks(await ctx.session(),{sec_uid,cursor:0,count:20});
     ctx.checkpoint();
@@ -133,9 +138,25 @@ async function detail(ctx,sec_uid,edge,rules,now) {
     edgePatch.works_checked_at=now;
     const posts=page.items.map(i=>({aweme_id:i.aweme_id,title:(i.title??'').slice(0,200),created_at:i.created_at}));
     user.recent_posts=edgePatch.recent_posts=posts;
+    if(posts.length&&previous?.aweme_count===0)profilePatch.aweme_count=null;
     const last=page.items.find(i=>i.created_at===latest);
     user.last_post=edgePatch.last_post=last?{...posts.find(p=>p.aweme_id===last.aweme_id),cover:last.cover??null}:null;
   }
+  if(!fresh(edge.works_checked_at,now))user.recent_posts=[];
+  // 昵称和简介已能判断时不再读作品。
+  const needsWorks=()=>enabled.has('inactive')||enabled.has('bio')&&rules.stance.scanPosts&&!stanceOf({...user,recent_posts:[]},rules).hit;
+  // 须同时满足时，关注列表已能排除的人不用再请求。
+  if(rules.mode==='all'&&fresh(edge.list_checked_at,now)&&ruledOut(user,rules)) return {user,profilePatch,edgePatch};
+  // 只为确认有没有作品而读资料时先看作品：看得到作品就不必再读资料。
+  const worksFirst=!['banned','canceled','muted'].some(k=>enabled.has(k))&&!terminal(user)&&!terminal(previous??{})&&needsWorks();
+  if(profileDue()&&worksFirst&&!worksFresh){
+    // 对方注销、封禁时作品接口可能报错，改由资料判断；需要暂停任务的错误照常抛出。
+    try{await readWorks();}catch(e){ctx.checkpoint();if(!(e instanceof Error)||e.name==='AbortError'||['limited','captcha','login','disconnected'].includes(e.kind))throw e;}
+  }
+  if(profileDue()&&!(worksFirst&&user.recent_posts?.length)) await readProfile();
+  // 已确认没有作品或账号不存在时，旧标题不能作为依据。
+  if(terminal(user)||user.aweme_count===0)user.recent_posts=[];
+  else if(needsWorks()&&!worksFresh&&!edgePatch.works_checked_at) await readWorks();
   return {user,profilePatch,edgePatch};
 }
 

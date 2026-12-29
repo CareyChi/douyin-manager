@@ -102,7 +102,7 @@ function setRange(prefix, end, value) {
   save(prefix, { [min]: form.value[min], [max]: form.value[max] });
 }
 
-/** 分批休息与每日上限用 0 表示关闭 */
+/** 分批休息、每日上限与检查休息用 0 表示关闭 */
 function toggle(group, key, on, fallback) {
   const patch = { [key]: on ? fallback : 0 };
   if (group === 'batch' && on) patch.writeBatchRestSeconds = form.value.writeBatchRestSeconds || 300;
@@ -343,10 +343,13 @@ const setPath = (event) => {
             </div>
           </SettingRow>
 
-          <SettingRow title="检查很多用户时休息多久" :saved="saved.readRest" :error="errors.readRest">
-            <div class="line">
+          <SettingRow title="检查很多用户时休息吗" :saved="saved.readRest" :error="errors.readRest">
+            <UiSwitch :model-value="form.readRestEvery > 0" label="检查休息" @update:model-value="toggle('readRest', 'readRestEvery', $event, 500)">
+              定期休息
+            </UiSwitch>
+            <div v-if="form.readRestEvery > 0" class="line rise">
               <span>每</span>
-              <NumberInput :model-value="form.readRestEvery" :step="50" label="休息前检查次数" suffix="次" @update:model-value="setNumber('readRest', 'readRestEvery', Math.round($event))" />
+              <NumberInput :model-value="form.readRestEvery" :min="1" :step="50" label="休息前检查次数" suffix="次" @update:model-value="setNumber('readRest', 'readRestEvery', Math.round($event))" />
               <span>休息</span>
               <NumberInput :model-value="form.readRestSeconds" :step="60" label="检查休息时长" suffix="秒" @update:model-value="setNumber('readRest', 'readRestSeconds', $event)" />
             </div>
