@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
-import { mkdtemp, mkdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -11,7 +11,8 @@ import { connect, dailyAvailable, removeProfile } from './browser.js';
 
 // 所有端点和页面均为虚构数据；不能接触已安装的浏览器及其真实配置。
 async function fixture(t) {
-  const dir = await mkdtemp(path.join(tmpdir(), 'dm-browser-test-'));
+  // 临时目录可能是链接（macOS）或短路径（Windows），程序内会解析成真实路径。
+  const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'dm-browser-test-')));
   const env = Object.fromEntries(['LOCALAPPDATA', 'HOME', 'USERPROFILE'].map(k => [k, process.env[k]]));
   for (const k of Object.keys(env)) process.env[k] = dir;
   const folder = path.join(dir, process.platform === 'win32' ? 'Google/Chrome/User Data'
