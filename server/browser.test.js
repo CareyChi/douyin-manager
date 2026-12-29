@@ -223,6 +223,9 @@ test('仅只读空响应重试，限流及验证不重试，断线回调只发�
     await assert.rejects(s.request('GET', '/user/profile/self/'), { kind: 'captcha' });
     await assert.rejects(s.request('GET', '/user/profile/self/'), { kind: 'limited' }, '普通网页不当成验证');
     assert.equal(f.requests.length, 5);
+    f.replies.push([''], [''], [''], ['']);
+    await assert.rejects(s.request('GET', '/user/following/list/'), { kind: 'limited' }, '连续空响应就是限流');
+    f.replies.length = 0;
     f.socket.close(); await s.close();
     await assert.rejects(s.request('GET', '/user/profile/self/'), /已断开/);
     assert.equal(closed, 1);

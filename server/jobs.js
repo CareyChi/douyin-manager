@@ -8,7 +8,7 @@ const localDay = () => new Date().toLocaleDateString('sv-SE');
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const options = {
   writeMinSeconds:3, writeMaxSeconds:8, writeBatchSize:0, writeBatchRestSeconds:0, writeDailyLimit:0,
-  readPageMinSeconds:4, readPageMaxSeconds:6, readDetailMinSeconds:1.2, readDetailMaxSeconds:2,
+  readPageMinSeconds:1, readPageMaxSeconds:2, readDetailMinSeconds:1.2, readDetailMaxSeconds:2,
   readRestEvery:500, readRestSeconds:900,
 };
 const publicCols='id,account_id,type,params,status,total,done,failed,created_at,finished_at,message,resume_at,'+

@@ -16,7 +16,7 @@ const types={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'
 const clients=new Set();
 const defaults={theme:'system',keywords:[],browser_path:'',
   writeMinSeconds:3,writeMaxSeconds:8,writeBatchSize:0,writeBatchRestSeconds:0,writeDailyLimit:0,
-  readPageMinSeconds:4,readPageMaxSeconds:6,readDetailMinSeconds:1.2,readDetailMaxSeconds:2,readRestEvery:500,readRestSeconds:900};
+  readPageMinSeconds:1,readPageMaxSeconds:2,readDetailMinSeconds:1.2,readDetailMaxSeconds:2,readRestEvery:500,readRestSeconds:900};
 export function emit(type,data){
   if(!['account','job','job-item','scan-hit'].includes(type)) throw Error('未知事件');
   const line='event: '+type+'\ndata: '+JSON.stringify(data)+'\n\n';

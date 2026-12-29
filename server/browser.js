@@ -421,7 +421,8 @@ export async function connect(account) {
             }
             return r.data;
           }
-          if (i >= retries) throw failure('读取多次返回空响应');
+          // 实测关注列表被限流时返回 HTTP 200 和空内容，没有错误码。
+          if (i >= retries) throw failure('抖音连续返回空内容，可能已被限流', 'limited');
           await delay(1500);
         }
       },
