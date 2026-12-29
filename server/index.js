@@ -16,7 +16,7 @@ const types={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'
 const clients=new Set();
 const defaults={theme:'system',keywords:[],browser_path:'',
   writeMinSeconds:3,writeMaxSeconds:8,writeBatchSize:0,writeBatchRestSeconds:0,writeDailyLimit:0,
-  readPageMinSeconds:1,readPageMaxSeconds:2,readDetailMinSeconds:1.2,readDetailMaxSeconds:2,readRestEvery:0,readRestSeconds:900};
+  readPageMinSeconds:1.5,readPageMaxSeconds:3,readDetailMinSeconds:1.5,readDetailMaxSeconds:3,readRestEvery:0,readRestSeconds:900};
 export function emit(type,data){
   if(!['account','job','job-item','scan-hit'].includes(type)) throw Error('未知事件');
   const line='event: '+type+'\ndata: '+JSON.stringify(data)+'\n\n';
@@ -78,7 +78,7 @@ export async function createApp({demo=false,port=5178,dataDir=process.env.DM_DAT
   const settings=()=>({...defaults,...db.settings.all()});
   const account=(id,allowDeleting=false)=>{valid(idval(id),'缺少账号');if(!allowDeleting&&deleting.has(id))throw err(409,'账号正在移除');const a=db.accounts.get(id);if(!a)throw err(404,'账号不存在');return a;};
   const getSession=async id=>{if(closing)throw err(503,'服务正在关闭');account(id);const s=sessions.get(id);if(!s||!verified.has(id))throw err(409,'请先连接账号','login');return s;};
-  const showAccount=a=>({...a,connected:verified.has(a.id)});
+  const showAccount=a=>({...a,connected:verified.has(a.id),following_synced_at:db.syncedAt(a.id,'following')});
   const worlds=new Map(), waiting=new Set(), watching=new Set();
   const queue=createQueue({db,emit,getSession,demo,dataDir,onSessionInvalid:async(id,e)=>{if(await invalidate(id,e)===false)throw Error('浏览器窗口未能弹出');}});
   registerSync(queue);registerClean(queue);registerWrites(queue);

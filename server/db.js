@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS folders (account_id TEXT NOT NULL REFERENCES accounts
   id TEXT NOT NULL, name TEXT, count INTEGER, secret INTEGER, PRIMARY KEY(account_id,id));
 CREATE TABLE IF NOT EXISTS list_revisions(account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   kind TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(account_id,kind));
+CREATE TABLE IF NOT EXISTS list_writes(account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, revision INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY(account_id,kind,revision));
 CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY NOT NULL, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, type TEXT NOT NULL,
   params TEXT NOT NULL DEFAULT '{}', status TEXT NOT NULL, total INTEGER NOT NULL DEFAULT 0, done INTEGER NOT NULL DEFAULT 0,
@@ -60,6 +62,11 @@ export function openDb(file) {
   raw.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000;');
   try {
     raw.exec(schema);
+    // 每个列表最近一次完整同步的时间。老库只在完整同步后写入列表，可由行上的时间得出。
+    if(!raw.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='list_syncs'").get())
+      raw.exec(`BEGIN IMMEDIATE; CREATE TABLE list_syncs(account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL, synced_at INTEGER NOT NULL, PRIMARY KEY(account_id,kind));
+        INSERT INTO list_syncs SELECT account_id,kind,MAX(json_extract(extra,'$.list_checked_at')) AS at FROM user_rel GROUP BY account_id,kind HAVING at IS NOT NULL; COMMIT`);
     if(!raw.prepare('PRAGMA table_info(folders)').all().some(c=>c.name==='secret'))
       raw.exec('ALTER TABLE folders ADD COLUMN secret INTEGER');
     if(!raw.prepare('PRAGMA table_info(job_items)').all().some(c=>c.name==='sending')){
@@ -106,7 +113,22 @@ export function openDb(file) {
   db.accounts.list=()=>stmt('SELECT * FROM accounts ORDER BY rowid').all().map(decode);
   db.folders.list=a=>stmt('SELECT * FROM folders WHERE account_id=? ORDER BY rowid').all(a).map(decode);
   db.listRevision=(a,k)=>stmt('SELECT revision FROM list_revisions WHERE account_id=? AND kind=?').get(a,k)?.revision??0;
-  db.bumpListRevision=(a,k)=>stmt('INSERT INTO list_revisions VALUES(?,?,1) ON CONFLICT(account_id,kind) DO UPDATE SET revision=revision+1').run(a,k);
+  // id：本次变动是对哪个对象的操作；完整同步不带 id。
+  db.bumpListRevision=(a,k,id)=>{
+    stmt('INSERT INTO list_revisions VALUES(?,?,1) ON CONFLICT(account_id,kind) DO UPDATE SET revision=revision+1').run(a,k);
+    if(id!=null)stmt('INSERT INTO list_writes VALUES(?,?,?,?)').run(a,k,db.listRevision(a,k),id);
+  };
+  // since 之后操作过的对象；期间若还有别的变动（如另一次同步）则返回 null。
+  db.listWrites=(a,k,since)=>{
+    const ids=stmt('SELECT id FROM list_writes WHERE account_id=? AND kind=? AND revision>?').all(a,k,since).map(r=>r.id);
+    return since!=null&&db.listRevision(a,k)-since===ids.length?new Set(ids):null;
+  };
+  db.syncedAt=(a,k)=>stmt('SELECT synced_at FROM list_syncs WHERE account_id=? AND kind=?').get(a,k)?.synced_at??null;
+  db.markSynced=(a,k,at)=>{
+    db.bumpListRevision(a,k);
+    stmt('DELETE FROM list_writes WHERE account_id=? AND kind=?').run(a,k);
+    stmt('INSERT INTO list_syncs VALUES(?,?,?) ON CONFLICT(account_id,kind) DO UPDATE SET synced_at=excluded.synced_at').run(a,k,at);
+  };
   db.settings={
     get:k=>{const r=stmt('SELECT value FROM settings WHERE key=?').get(k);return r?JSON.parse(r.value):undefined;},
     set:(k,v)=>stmt('INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(k,JSON.stringify(v)),

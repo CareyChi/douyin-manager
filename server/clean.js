@@ -174,8 +174,11 @@ export function registerClean(queue) {
     async prepare(ctx,targets) {
       rules(ctx);
       // 24 小时内完整同步过就不再重读；执行取关前仍会逐个核对关系。
-      const last=ctx.db.raw.prepare("SELECT MAX(json_extract(extra,'$.list_checked_at')) AS at FROM user_rel WHERE account_id=? AND kind='following'").get(ctx.account).at;
-      if(!fresh(last,Math.floor(Date.now()/1000))) await syncFollowing(ctx);
+      // 关注正在同步时只扫描已经读到的人，不等它读完，也不另外再读一遍。
+      const {raw}=ctx.db;
+      if(raw.prepare("SELECT 1 FROM jobs j JOIN job_items i ON i.job_id=j.id WHERE j.account_id=? AND j.type='sync' AND j.status IN ('running','queued','paused') AND i.target_id='following' AND i.status IN ('pending','running') LIMIT 1").get(ctx.account)){
+        if(!raw.prepare("SELECT 1 FROM user_rel WHERE account_id=? AND kind='following' LIMIT 1").get(ctx.account)) throw Error('关注列表还没有读到内容，请稍后再扫描');
+      }else if(!fresh(ctx.db.syncedAt(ctx.account,'following'),Math.floor(Date.now()/1000))) await syncFollowing(ctx);
       ctx.checkpoint();
       if (targets.length) return targets;
       return ctx.db.raw.prepare("SELECT sec_uid FROM user_rel WHERE account_id=? AND kind='following' ORDER BY pos,sec_uid").all(ctx.account).map(r=>r.sec_uid);

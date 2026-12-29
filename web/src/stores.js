@@ -297,6 +297,24 @@ function invalidate(accountId, kinds) {
   }, 500);
 }
 
+// 同步每读到一页，对应列表就多出一些内容。这只是补充，不使选择和确认框失效。
+const growth = reactive(new Map());
+const grown = new Set();
+let growthTimer = 0;
+export const dataGrowth = (accountId, kind) => growth.get(`${accountId} ${kind}`) ?? 0;
+function grow(before, job) {
+  for (const [kind, p] of Object.entries(job.progress ?? {})) {
+    const old = before?.progress?.[kind];
+    if (p.at && (p.read !== old?.read || p.step !== old?.step)) grown.add(`${job.account_id} ${kind}`);
+  }
+  if (!grown.size) return;
+  growthTimer ||= setTimeout(() => {
+    growthTimer = 0;
+    for (const key of grown) growth.set(key, (growth.get(key) ?? 0) + 1);
+    grown.clear();
+  }, 1000);
+}
+
 // ---- 任务 ----
 
 const ACTIVE = ['running', 'queued', 'paused'];
@@ -327,6 +345,7 @@ function upsertJob(patch, version, live = false) {
   const before = jobMap.get(patch.id);
   const job = { ...before, ...patch };
   jobMap.set(job.id, job);
+  if (live) grow(before, job);
   const label = JOB_LABELS[job.type] ?? job.type;
   // 后端遇验证码、未登录、限流时带说明暂停
   if (before?.status === 'running' && job.status === 'paused' && job.message && job.message !== '已暂停') {

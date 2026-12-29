@@ -8,7 +8,7 @@ const localDay = () => new Date().toLocaleDateString('sv-SE');
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const options = {
   writeMinSeconds:3, writeMaxSeconds:8, writeBatchSize:0, writeBatchRestSeconds:0, writeDailyLimit:0,
-  readPageMinSeconds:1, readPageMaxSeconds:2, readDetailMinSeconds:1.2, readDetailMaxSeconds:2,
+  readPageMinSeconds:1.5, readPageMaxSeconds:3, readDetailMinSeconds:1.5, readDetailMaxSeconds:3,
   readRestEvery:0, readRestSeconds:900,
 };
 const publicCols='id,account_id,type,params,status,total,done,failed,created_at,finished_at,message,resume_at,'+
@@ -165,14 +165,16 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
     scheduled=true;
     setImmediate(()=>{
       scheduled=false; if(closed) return;
-      const guarded=new Set(sql("SELECT DISTINCT account_id FROM jobs WHERE status='paused' AND json_extract(state,'$.guard')=1").all().map(r=>r.account_id));
+      const guarded=new Set(sql("SELECT account_id,json_extract(state,'$.guard') AS guard FROM jobs WHERE status='paused' AND json_extract(state,'$.guard')<>0").all().map(r=>r.account_id+' '+(r.guard===1?'all':r.guard)));
       for(const r of sql("SELECT id,account_id,type FROM jobs WHERE status='queued' ORDER BY rowid").all()){
         const h=handlers.get(r.type);
         if(!h || workers.has(r.id)) continue;
-        const key=r.account_id;
-        if(lanes.has(key)) continue;
+        // 同一账号的同步、检查、操作各走一条通道，互不等待；通道内仍逐个执行。
+        const key=r.account_id, lane=h.lane??h.kind;
+        if(lanes.has(key+' '+lane)) continue;
         // 同账号排队任务不能绕过风控暂停；用户处理后继续或取消受限任务。
-        if(guarded.has(key)) continue;
+        // 读取限流只影响自己那条通道，其余受限影响全部。
+        if(guarded.has(key+' all')||guarded.has(key+' '+lane)) continue;
         // 已取消的在途请求仍可能收到账号风控回执。留置到下一个写任务，由用户手动继续；
         // 即使当时没有排队任务或中间重启，也不能吞掉这次限制。
         if(h.kind==='write'){
@@ -182,13 +184,13 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
               setState(late.id,'deferredWriteGuard',null);
               setState(r.id,'guard',true);setStatus(r.id,'paused',late.reason);
             });
-            guarded.add(key);event(r.id);continue;
+            guarded.add(key+' all');event(r.id);continue;
           }
         }
         const worker={controller:new AbortController()};
-        lanes.add(key); workers.set(r.id,worker); setStatus(r.id,'running');
+        lanes.add(key+' '+lane); workers.set(r.id,worker); setStatus(r.id,'running');
         worker.promise=Promise.resolve().then(()=>execute(r.id,h,worker.controller.signal))
-          .finally(()=>{workers.delete(r.id); lanes.delete(key); schedule();});
+          .finally(()=>{workers.delete(r.id); lanes.delete(key+' '+lane); schedule();});
         event(r.id);
       }
     });
@@ -306,7 +308,7 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
     const until=limited?now()+1800:null;
     const automatic=limited && hits<=3 && !closed && j.status==='running';
     db.tx(()=>{
-      setState(id,'guard',true);
+      setState(id,'guard',limited?h.lane??h.kind:true);
       if(until){setState(id,'cooldownUntil',until);setState(id,'limitReads',reads);}
       sql('UPDATE jobs SET limit_hits=? WHERE id=?').run(hits,id);
       setStatus(id,'paused',e.message || '请处理账号状态后继续',automatic?until:null);
@@ -411,7 +413,7 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
     await Promise.all([...workers.values()].map(w=>w.promise));
   }
   // 状态变为 canceled 后，仍可能有已经发出的请求尚未结算。
-  const api={register,create,pause,pauseAccount,resume,cancel,retry,list,get,close,isActive:account=>lanes.has(String(account))};
+  const api={register,create,pause,pauseAccount,resume,cancel,retry,list,get,close,isActive:account=>[...lanes].some(k=>k.startsWith(account+' '))};
   defaultQueue=api;
   return api;
 }

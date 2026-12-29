@@ -91,6 +91,21 @@ test('连续三次限流后不再自动继续；恢复后又读了五十次以�
   assert.deepEqual(await limited(3,140,100),[4,false],'恢复后没读多少又被限');
   assert.deepEqual(await limited(3,200,100),[1,true],'确实恢复过');
 });
+test('同步、检查、操作互不等待；读取限流只挡住同一通道，操作受限挡住全部',async t=>{
+  const {queue}=setup(t),started=[],release=latch();
+  queue.register('sync',{kind:'read',lane:'sync',async run(ctx,{target_id}){started.push(target_id);if(target_id==='limit')throw Object.assign(Error('读取受限'),{kind:'limited'});await release.promise;}});
+  queue.register('scan',{kind:'read',async run(ctx,{target_id}){started.push(target_id);await release.promise;}});
+  queue.register('op',{kind:'write',async run(ctx,{target_id}){started.push(target_id);if(target_id==='blocked')throw Object.assign(Error('操作频繁'),{kind:'limited'});await release.promise;}});
+  const add=(type,id)=>queue.create({account:'test',type,targets:[id]}).id;
+  const first=add('sync','limit');await until(()=>queue.get(first).status==='paused');
+  const waiting=add('sync','waiting'),scan=add('scan','scan'),op=add('op','op'),second=add('op','op2');
+  await until(()=>started.includes('scan')&&started.includes('op'));
+  assert.deepEqual([waiting,second].map(id=>queue.get(id).status),['queued','queued']);assert.equal(queue.isActive('test'),true);
+  release.resolve();await until(()=>[scan,op,second].every(id=>queue.get(id).status==='done'));
+  assert.equal(queue.get(waiting).status,'queued');
+  const blocked=add('op','blocked');await until(()=>queue.get(blocked).status==='paused');
+  const later=add('scan','later');await new Promise(r=>setTimeout(r,30));assert.equal(queue.get(later).status,'queued');
+});
 test('写请求并发按账号隔离；当日上限跨任务累计，不重新派发在途写项',async t=>{
   const {db,queue}=setup(t),started=latch(),release=latch(),seen=[];
   db.settings.set('writeDailyLimit',1);

@@ -228,8 +228,9 @@ async function checkIdentity(ctx,s) {
 function recountFolder(db,a,f){
   if(f && db.folders.get(a,f)) db.raw.prepare("UPDATE folders SET count=(SELECT COUNT(*) FROM item_rel WHERE account_id=? AND kind='collect' AND folder_id=?) WHERE account_id=? AND id=?").run(a,f,a,f);
 }
-function applyReceipt(db, account, kinds, fn) {
-  try { db.tx(()=>{fn();for(const kind of kinds)db.bumpListRevision(account,kind);}); }
+// id 是被操作的对象：正在进行的同步据此以操作结果为准，不会把它加回来或删掉。
+function applyReceipt(db, account, kinds, id, fn) {
+  try { db.tx(()=>{fn();for(const kind of kinds)db.bumpListRevision(account,kind,id);}); }
   catch { throw new DouyinError('unknown-write','平台已确认操作，但本地记录未完成，请核对后同步'); }
 }
 async function runWrite(ctx,type,key) {
@@ -285,7 +286,7 @@ async function performWrite(ctx,type,key) {
         if(!uid)bad('本地没有该账号的标识，请重新同步关注');
         if(!ctx.reserveWrite())continue;
         await setFollowing(write,uid,false);
-        applyReceipt(db,a,['following','follower'],()=>db.user_rel.remove(a,'following',key));
+        applyReceipt(db,a,['following','follower'],key,()=>db.user_rel.remove(a,'following',key));
         return finish('已取关');
       }
       if(targetError)return {status:'failed',message:targetError.kind==='banned'?'目标账号已封禁，无法确认关系':'目标账号不存在或已注销，无法确认关系'};
@@ -299,7 +300,7 @@ async function performWrite(ctx,type,key) {
         ctx.saveSnapshot(u);
         if(!ctx.reserveWrite())continue;
         await setFollowing(write,u.uid,false);
-        applyReceipt(db,a,['following','follower'],()=>{db.user_rel.remove(a,'following',key);const rel=db.user_rel.get(a,'follower',key);if(rel)db.user_rel.put({account_id:a,kind:'follower',sec_uid:key,mutual:false,follow_status:0});});
+        applyReceipt(db,a,['following','follower'],key,()=>{db.user_rel.remove(a,'following',key);const rel=db.user_rel.get(a,'follower',key);if(rel)db.user_rel.put({account_id:a,kind:'follower',sec_uid:key,mutual:false,follow_status:0});});
         return finish('已取关');
       }
       if(type==='remove-follower'){
@@ -307,7 +308,7 @@ async function performWrite(ctx,type,key) {
         if(u.follower_status!==1)bad('无法核对粉丝关系');
         if(!ctx.reserveWrite())continue;
         await removeFollower(write,key);
-        applyReceipt(db,a,['following','follower'],()=>{db.user_rel.remove(a,'follower',key);if(db.user_rel.get(a,'following',key))db.user_rel.put({account_id:a,kind:'following',sec_uid:key,mutual:false,follower_status:0,follow_status:u.follow_status===2?1:u.follow_status});});
+        applyReceipt(db,a,['following','follower'],key,()=>{db.user_rel.remove(a,'follower',key);if(db.user_rel.get(a,'following',key))db.user_rel.put({account_id:a,kind:'following',sec_uid:key,mutual:false,follower_status:0,follow_status:u.follow_status===2?1:u.follow_status});});
         return finish('已移除粉丝');
       }
       if([1,2,4].includes(u.follow_status))return skip('已关注或已申请');
@@ -315,7 +316,7 @@ async function performWrite(ctx,type,key) {
       oneId(u.uid);
       if(!ctx.reserveWrite())continue;
       const status=await setFollowing(write,u.uid,true);
-      applyReceipt(db,a,['following','follower'],()=>{db.users.put({sec_uid:key,uid:u.uid,nickname:u.nickname});db.user_rel.put({account_id:a,kind:'following',sec_uid:key,mutual:status===2,follow_status:status,follower_status:u.follower_status});if(db.user_rel.get(a,'follower',key))db.user_rel.put({account_id:a,kind:'follower',sec_uid:key,mutual:status===2,follow_status:status});});
+      applyReceipt(db,a,['following','follower'],key,()=>{db.users.put({sec_uid:key,uid:u.uid,nickname:u.nickname});db.user_rel.put({account_id:a,kind:'following',sec_uid:key,mutual:status===2,follow_status:status,follower_status:u.follower_status});if(db.user_rel.get(a,'follower',key))db.user_rel.put({account_id:a,kind:'follower',sec_uid:key,mutual:status===2,follow_status:status});});
       return finish(status===4?'已提交关注申请':'已关注');
     }
     const self=await checkIdentity(ctx,s);
@@ -327,11 +328,11 @@ async function performWrite(ctx,type,key) {
       if(!ctx.reserveWrite())continue;
       if(type==='folder-delete'){
         await maintainFolder(write,2,key);
-        applyReceipt(db,a,['collect','folder'],()=>{db.raw.prepare("UPDATE item_rel SET folder_id=NULL WHERE account_id=? AND kind='collect' AND folder_id=?").run(a,key);db.folders.remove(a,key);});
+        applyReceipt(db,a,['collect','folder'],key,()=>{db.raw.prepare("UPDATE item_rel SET folder_id=NULL WHERE account_id=? AND kind='collect' AND folder_id=?").run(a,key);db.folders.remove(a,key);});
         return finish('已删除收藏夹');
       }
       const f=await maintainFolder(write,type==='folder-create'?1:0,key,p.name.trim(),secret);
-      applyReceipt(db,a,['collect','folder'],()=>db.folders.put({account_id:a,id:f.id,name:f.name,count:old?.count??0,secret:f.secret}));
+      applyReceipt(db,a,['collect','folder'],f.id,()=>db.folders.put({account_id:a,id:f.id,name:f.name,count:old?.count??0,secret:f.secret}));
       return {status:'done',snapshot:f};
     }
     const kind=relationFor[type],r=db.item_rel.get(a,kind,key),i=db.items.get(key);
@@ -347,7 +348,7 @@ async function performWrite(ctx,type,key) {
     else if(type==='remove-watchlater')await removeWatchLater(write,key);
     else if(type==='move-collect')await moveCollect(write,key,folder);
     else await changeWork(write,key,type==='delete-work'?null:p.visibility);
-    applyReceipt(db,a,kind==='collect'?['collect','folder']:[kind],()=>{
+    applyReceipt(db,a,kind==='collect'?['collect','folder']:[kind],key,()=>{
       if(type==='move-collect')db.item_rel.put({account_id:a,aweme_id:key,kind,folder_id:folder.id});
       else if(type==='set-visibility')db.item_rel.put({account_id:a,aweme_id:key,kind,visibility:p.visibility});
       else db.item_rel.remove(a,kind,key);

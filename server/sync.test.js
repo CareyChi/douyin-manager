@@ -19,7 +19,7 @@ function harness(t) {
   return {db,world,s,ctx,...handlers};
 }
 
-test('分页失败不会删除任何旧关系；重试从上次游标开始，详情缓存、白名单及其他账号不变',async t=>{
+test('读到的页立即可见，分页失败不会删除任何旧关系；重试从上次游标开始，详情缓存、白名单及其他账号不变',async t=>{
   const {db,s,world,ctx,sync}=harness(t);
   world.following=new Set(world.following); // 数据世界的源集合供模拟 Session 翻页
   for(const id of [...world.following].slice(23)) world.following.delete(id);
@@ -42,7 +42,9 @@ test('分页失败不会删除任何旧关系；重试从上次游标开始，�
   const [item]=await sync.prepare(ctx,['following']);
   await assert.rejects(sync.run(ctx,item),/平台未确认/);
   assert.ok(db.user_rel.get('a','following','stale'));
-  assert.equal(db.user_rel.get('a','following','demo-u-1'),null);
+  assert.ok(db.user_rel.get('a','following','demo-u-1'));
+  assert.equal(db.users.list('a','following',{limit:100}).rows.at(-1).sec_uid,'stale','没读到的旧记录排在后面');
+  assert.equal(db.syncedAt('a','following'),null,'没读完不算完整同步');
   fail=false;
   await sync.run(ctx,item);
   assert.deepEqual(cursors,['0','20','20']);
@@ -55,7 +57,7 @@ test('分页失败不会删除任何旧关系；重试从上次游标开始，�
   assert.equal(db.users.get('demo-u-1').last_post_at,500);
 });
 
-test('收藏夹成员读取也属于完整同步：末页失败时已抓齐的列表仍不覆盖',async t=>{
+test('收藏夹成员读取也属于完整同步：末页失败时旧收藏夹仍保留',async t=>{
   const {db,s,world,ctx,sync}=harness(t);
   for(const k of [...world.collect].slice(5)) {world.collect.delete(k);world.membership.delete(k);}
   db.folders.put({account_id:'a',id:'old',name:'旧收藏夹',count:0});
@@ -66,7 +68,7 @@ test('收藏夹成员读取也属于完整同步：末页失败时已抓齐的�
   }});
   const [item]=sync.prepare(ctx,['collect']);
   await assert.rejects(sync.run(ctx,item),/平台未确认/);
-  assert.equal(db.items.list('a','collect').total,0);
+  assert.equal(db.items.list('a','collect').total,5);
   assert.ok(db.folders.get('a','old'));
   fail=false; await sync.run(ctx,item);
   assert.equal(db.items.list('a','collect').total,5);
@@ -92,7 +94,7 @@ test('隐式账号分页中切号清除此前所有暂存，恢复原账号后�
   const [item]=sync.prepare(ctx,['collect']);
   await assert.rejects(sync.run(ctx,item),e=>e.kind==='login');
   assert.equal(db.raw.prepare('SELECT count(*) n FROM sync_pages WHERE job_id=?').get('j').n,0);
-  assert.equal(db.items.list('a','collect').total,1);
+  assert.equal(db.items.list('a','collect').total,21,'核对过身份的第一页可见，切号期间的第二页不进列表');
   assert.ok(db.item_rel.get('a','collect','old'));
   switchOnSecond=false; active=s;
   await sync.run(ctx,item);
@@ -113,7 +115,7 @@ test('最终身份核对拒绝切号；未绑定账号的历史暂存也不会�
   }});
   const [item]=sync.prepare(ctx,['watchlater']);
   await assert.rejects(sync.run(ctx,item),e=>e.kind==='login');
-  assert.equal(db.items.list('a','watchlater').total,0);
+  assert.equal(db.syncedAt('a','watchlater'),null);
   assert.equal(db.raw.prepare('SELECT count(*) n FROM sync_pages').get().n,0);
   db.raw.prepare('INSERT INTO sync_pages(job_id,part,cursor,next_cursor,records,owner) VALUES(?,?,?,?,?,?)').run('j','watchlater','0',null,'[]',null);
   switchAtFinal=false;
@@ -167,7 +169,7 @@ test('任一图片缺少可用链接时整套图集下载失败，不生成不�
   assert.deepEqual(await readdir(ctx.dataDir),[]);
 });
 
-for(const type of ['写入','新同步']) test('同账号同列表'+type+'作废旧暂存，即使总数不变',async t=>{
+for(const type of ['来历不明的变动','新同步']) test('同账号同列表'+type+'作废旧暂存，即使总数不变',async t=>{
   const {db,s,ctx,sync}=harness(t);
   const ids=['one','two'],cursors=[]; let fail=true;
   ctx.session=async()=>({...s,request(m,p,o){
@@ -249,4 +251,112 @@ test('同步逐页报告条数与总量；中断后继续从已读条数接着�
   assert.deepEqual(reads(),[40,50]);assert.equal(seen.find(([k,p])=>k==='following'&&p.at)[1].from,40);
   assert.equal(seen.at(-1)[1].done,true);assert.equal(seen.at(-1)[1].read,50);
   assert.equal(db.accounts.get('a').counts.following,total);
+});
+
+test('同步途中可以操作：取关的不会被后续页加回来，新关注的不会被删掉，中断后仍从原位置接着读',async t=>{
+  const {db,s,world,ctx,sync}=harness(t);
+  world.following=new Set([...world.following].slice(0,50));
+  const all=[...world.following],cursors=[],late=all[45];
+  for(const id of [late,'gone']){db.users.put({sec_uid:id});db.user_rel.put({account_id:'a',kind:'following',sec_uid:id,pos:0});}
+  const write=(id,fn)=>db.tx(()=>{fn();db.bumpListRevision('a','following',id);});
+  let fail=true;
+  ctx.session=async()=>({...s,request(m,p,o){
+    if(p.includes('/following/list/')){
+      const at=String(o.query.max_time);cursors.push(at);
+      if(at==='20'&&fail){
+        write(all[3],()=>db.user_rel.remove('a','following',all[3]));
+        write(late,()=>db.user_rel.remove('a','following',late));
+        write('new',()=>{db.users.put({sec_uid:'new'});db.user_rel.put({account_id:'a',kind:'following',sec_uid:'new'});});
+        return {status_code:-1};
+      }
+    }
+    return s.request(m,p,o);
+  }});
+  const [item]=sync.prepare(ctx,['following']);
+  await assert.rejects(sync.run(ctx,item));
+  fail=false;await sync.run(ctx,item);
+  assert.deepEqual(cursors,['0','20','19','39']);
+  for(const id of [all[3],late,'gone']) assert.equal(db.user_rel.get('a','following',id),null);
+  assert.ok(db.user_rel.get('a','following','new'));assert.equal(db.users.list('a','following').total,49);
+  assert.ok(db.syncedAt('a','following'));assert.equal(db.raw.prepare('SELECT count(*) n FROM list_writes').get().n,0);
+});
+
+test('收藏同步途中移动作品、新建和删除收藏夹，读完后以操作结果为准',async t=>{
+  const {db,s,world,ctx,sync}=harness(t);
+  for(const k of [...world.collect].slice(5)) {world.collect.delete(k);world.membership.delete(k);}
+  const [moved,other]=[...world.collect];let done=false,target,removed;
+  ctx.session=async()=>({...s,request(m,p,o){
+    if(p.includes('/collects/video/list/')&&!done){
+      done=true;[target,removed]=db.folders.list('a').map(f=>f.id);
+      world.membership.set(other,removed);
+      db.tx(()=>{
+        db.item_rel.put({account_id:'a',kind:'collect',aweme_id:moved,folder_id:target});db.bumpListRevision('a','collect',moved);
+        db.folders.put({account_id:'a',id:'made',name:'新建',count:0});db.bumpListRevision('a','collect','made');
+        db.folders.remove('a',removed);db.bumpListRevision('a','collect',removed);
+      });
+    }
+    return s.request(m,p,o);
+  }});
+  world.membership.set(moved,null);
+  const [item]=sync.prepare(ctx,['collect']);await sync.run(ctx,item);
+  assert.equal(db.item_rel.get('a','collect',moved).folder_id,target);
+  assert.ok(db.folders.get('a','made'));assert.equal(db.folders.get('a',removed),null);
+  assert.equal(db.item_rel.get('a','collect',other).folder_id,null);
+});
+
+test('旧版只落盘没有显示的页，继续时补进列表并接着读',async t=>{
+  const {db,s,world,ctx,sync}=harness(t),cursors=[];
+  world.following=new Set([...world.following].slice(0,50));
+  let fail=true;
+  ctx.session=async()=>({...s,request(m,p,o){
+    if(p.includes('/following/list/')){const at=String(o.query.max_time);cursors.push(at);if(at==='40'&&fail)return {status_code:-1};}
+    return s.request(m,p,o);
+  }});
+  const [item]=sync.prepare(ctx,['following']);await assert.rejects(sync.run(ctx,item));
+  db.raw.exec("DELETE FROM user_rel; UPDATE sync_pages SET published=NULL");
+  cursors.length=0;await assert.rejects(sync.run(ctx,item));
+  assert.deepEqual(cursors,['40']);assert.equal(db.users.list('a','following').total,40);
+  fail=false;await sync.run(ctx,item);assert.equal(db.users.list('a','following').total,50);
+});
+
+test('按位置翻页的列表：途中移除已读条目不会漏读后面的，中断后继续也不会',async t=>{
+  const {db,s,world,ctx,sync}=harness(t);
+  const base=[...world.items.values()][0];
+  world.watchlater.clear();
+  for(let i=0;i<70;i++){const id='w'+i;world.items.set(id,{...base,aweme_id:id});world.watchlater.add(id);db.items.put({aweme_id:id});db.item_rel.put({account_id:'a',kind:'watchlater',aweme_id:id,pos:i});}
+  const offsets=[];
+  const drop=ids=>db.tx(()=>{for(const id of ids){world.watchlater.delete(id);db.item_rel.remove('a','watchlater',id);db.bumpListRevision('a','watchlater',id);}});
+  ctx.session=async()=>({...s,async request(m,p,o){
+    if(!p.includes('/watchlater/list/'))return s.request(m,p,o);
+    offsets.push(Number(o.query.offset));
+    if(offsets.length===3)return {status_code:-1};
+    const out=await s.request(m,p,o);
+    if(offsets.length===1)drop(['w1','w2','w3']);
+    if(offsets.length===2)drop(Array.from({length:19},(_,i)=>'w'+(4+i)));
+    return out;
+  }});
+  const [item]=sync.prepare(ctx,['watchlater']);
+  await assert.rejects(sync.run(ctx,item));await sync.run(ctx,item);
+  // 第二页请求途中一口气移除 19 条，不能确定这页是否连续，按新位置重读；失败后也从同一位置继续
+  assert.deepEqual(offsets.slice(0,4),[0,17,1,1]);
+  const left=new Set(db.raw.prepare("SELECT aweme_id FROM item_rel WHERE account_id='a' AND kind='watchlater'").all().map(r=>r.aweme_id));
+  assert.deepEqual([...world.watchlater].filter(id=>!left.has(id)),[]);assert.equal(left.size,48);
+});
+
+test('按位置翻页的请求途中恰好移除条目，也不会漏读',async t=>{
+  const {db,s,world,ctx,sync}=harness(t);
+  const base=[...world.items.values()][0];world.watchlater.clear();
+  for(let i=0;i<100;i++){const id='w'+i;world.items.set(id,{...base,aweme_id:id});world.watchlater.add(id);}
+  db.raw.prepare("INSERT INTO jobs(id,account_id,type,status,created_at) VALUES('op','a','remove-watchlater','running',1)").run();
+  let n=0,next=0;
+  const remote=id=>world.watchlater.delete(id),local=id=>db.tx(()=>{db.item_rel.remove('a','watchlater',id);db.bumpListRevision('a','watchlater',id);});
+  ctx.session=async()=>({...s,async request(m,p,o){
+    if(!p.includes('/watchlater/list/'))return s.request(m,p,o);
+    // 服务端先生效，列表随后返回，本地最后才记下；第三次请求途中一口气移除 4 条
+    const ids=++n===1?[]:Array.from({length:n===3?4:1},()=>'w'+next++);
+    ids.forEach(remote);const out=await s.request(m,p,o);ids.forEach(local);return out;
+  }});
+  const [item]=sync.prepare(ctx,['watchlater']);await sync.run(ctx,item);
+  const left=new Set(db.raw.prepare("SELECT aweme_id FROM item_rel WHERE account_id='a' AND kind='watchlater'").all().map(r=>r.aweme_id));
+  assert.deepEqual([...world.watchlater].filter(id=>!left.has(id)),[]);assert.equal(left.size,world.watchlater.size);
 });

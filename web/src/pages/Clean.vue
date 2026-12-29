@@ -14,7 +14,7 @@ import { CONDITIONS, estimateScan, estimateWrite, keptIds, loadSaved, persist, s
 import { useCleanItems } from '../components/cleanItems.js';
 import { BULK, captureSubmission, readPages } from '../submission.js';
 import { api, on } from '../api.js';
-import { account, accounts, attempt, closeUser, confirm, connectAccount, dataInvalidation, dataRevision, detail, dismissConfirm, getJob, isWhitelisted, jobAction, jobList, jobs, loadJobs, openUser, selection, setWhitelisted, startJob, toast } from '../stores.js';
+import { account, accounts, activeJobs, attempt, closeUser, confirm, connectAccount, dataGrowth, dataInvalidation, dataRevision, detail, dismissConfirm, getJob, isWhitelisted, jobAction, jobList, jobs, loadJobs, openUser, selection, setWhitelisted, startJob, toast } from '../stores.js';
 import { formatAgo, formatDuration, formatNumber } from '../format.js';
 
 const ACTIVE = ['queued', 'running', 'paused'];
@@ -32,12 +32,13 @@ const awaitingRevision = ref(false);
 const peopleStale = computed(() => peopleRefreshing.value || awaitingRevision.value);
 let loading = 0;
 
-async function loadPeople() {
+/** quiet：同步途中补充新读到的人，不影响正在进行的操作 */
+async function loadPeople(quiet = false) {
   const current = ++loading;
   const id = accountId.value;
   if (id == null) { peopleRefreshing.value = false; return; }
   if (peopleReady.value && stage.value === 'review') invalidateReview();
-  peopleRefreshing.value = true;
+  if (!quiet) peopleRefreshing.value = true;
   try {
     const page = (offset) => api.users({ account: id, kind: 'following', offset, limit: BULK });
     const first = await page(0);
@@ -58,7 +59,8 @@ async function loadPeople() {
     peopleError.value = null;
     peopleReady.value = true;
   } catch (e) {
-    if (current === loading) {
+    // 补充失败不影响已显示的名单，读到下一页时会再补
+    if (current === loading && !quiet) {
       peopleError.value = e;
       loaded.value = []; // 刷新失败，原名单里的资格无法确认
     }
@@ -328,7 +330,18 @@ const matched = computed(() => {
 });
 const mutualCount = computed(() => people.value.filter((u) => u.mutual).length);
 const whitelistCount = computed(() => people.value.filter((u) => u.whitelisted).length);
-const estimate = computed(() => (settings.value && saved.conditions.length ? estimateScan(people.value, saved, settings.value, previewHits.value.bio) : null));
+/** 正在进行的关注同步：扫描只针对已经读到的人 */
+const followingSync = computed(() => activeJobs.value.find((j) => j.type === 'sync' && j.account_id === accountId.value &&
+  (j.params?.kinds ?? ['following']).includes('following') && !j.progress?.following?.done) ?? null);
+const listReady = computed(() => Boolean(followingSync.value) || Date.now() / 1000 - (account.value?.following_synced_at ?? 0) < 86400);
+const estimate = computed(() => (settings.value && saved.conditions.length ? estimateScan(people.value, saved, settings.value, previewHits.value.bio, listReady.value) : null));
+// 名单可能上万人，隔一会儿补一次
+let quietAt = 0;
+watch(() => dataGrowth(accountId.value, 'following'), () => {
+  if (stage.value !== 'setup' || awaitingRevision.value || peopleRefreshing.value || Date.now() - quietAt < 5000) return;
+  quietAt = Date.now();
+  loadPeople(true);
+});
 
 const starting = ref(false);
 async function startScan(params) {
@@ -598,7 +611,7 @@ function blockSelectAll(event) {
 window.addEventListener('keydown', blockSelectAll, true);
 onBeforeUnmount(() => window.removeEventListener('keydown', blockSelectAll, true));
 
-const offReconnect = on('reconnect', loadPeople);
+const offReconnect = on('reconnect', () => loadPeople());
 onBeforeUnmount(offReconnect);
 const offOpen = on('open', () => {
   fetchMissing(savedJobs());
@@ -657,6 +670,7 @@ onBeforeUnmount(offOpen);
             :mutual-count="mutualCount"
             :whitelist-count="whitelistCount"
             :estimate="estimate"
+            :reading="followingSync ? { read: people.length, total: followingSync.progress?.following?.total ?? null } : null"
             :busy="starting"
             :preview-pending="previewPending"
             :preview-error="previewError"

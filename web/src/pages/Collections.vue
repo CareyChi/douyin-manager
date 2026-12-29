@@ -14,7 +14,7 @@ import StateView from '../components/StateView.vue';
 import UiButton from '../components/UiButton.vue';
 import UiSwitch from '../components/UiSwitch.vue';
 import { api } from '../api.js';
-import { accounts, attempt, confirm, confirmRevision, dataInvalidation, dataRevision, selection, startJob, toast } from '../stores.js';
+import { accounts, attempt, confirm, confirmRevision, dataGrowth, dataInvalidation, dataRevision, selection, startJob, toast } from '../stores.js';
 import { DRAG_TYPE } from '../format.js';
 import { pickSync } from '../components/syncPicker.js';
 import { BULK, readPages } from '../submission.js';
@@ -115,6 +115,14 @@ watch(() => dataInvalidation(accounts.currentId, 'collect'), () => {
 const folderRevision = () => dataRevision(accounts.currentId, 'collect');
 watch([() => accounts.currentId, folderRevision], loadFolders, { immediate: true });
 watch([() => accounts.currentId, folderRevision, current], countInvalid, { immediate: true });
+// 同步途中收藏夹陆续读到，隔一会儿补一次
+let grownAt = 0;
+watch(() => dataGrowth(accounts.currentId, 'collect'), () => {
+  if (!foldersReady.value || Date.now() - grownAt < 5000) return;
+  grownAt = Date.now();
+  loadFolders();
+  countInvalid();
+});
 
 const shelves = computed(() => [
   { id: ALL, name: '全部收藏', count: allCount.value, covers: covers[ALL] },

@@ -58,9 +58,10 @@ export function previewer({ days, minFollowers, bioHits, keywordHits }, now = Da
 /**
  * 读取请求数与耗时的估计，返回 [最少, 最多]。关注列表每页 20 人；
  * 资料与作品分别缓存 24 小时，读取顺序与后端扫描一致，读到资料前无法确定是否还要读作品时按区间给出。
+ * listReady：关注列表 24 小时内同步过或正在同步，不用再读。
  * 看作品标题时，昵称简介已命中（bioHits）的人不用再读作品。
  */
-export function estimateScan(people, { conditions, protectMutual, scanPosts }, settings, bioHits, now = Date.now() / 1000) {
+export function estimateScan(people, { conditions, protectMutual, scanPosts }, settings, bioHits, listReady, now = Date.now() / 1000) {
   const has = (key) => conditions.includes(key);
   const fresh = (at) => at > 0 && at <= now && now - at < DAY;
   const details = [0, 0];
@@ -89,8 +90,7 @@ export function estimateScan(people, { conditions, protectMutual, scanPosts }, s
     details[0] += least;
     details[1] += most;
   }
-  // 24 小时内同步过关注列表就不再重读
-  const pages = people.some((u) => fresh(u.list_checked_at)) ? 0 : Math.ceil(people.length / 20);
+  const pages = listReady ? 0 : Math.ceil(people.length / 20);
   const average = (kind) => (settings[`${kind}MinSeconds`] + settings[`${kind}MaxSeconds`]) / 2;
   const seconds = (n) =>
     pages * average('readPage') + n * average('readDetail') + (settings.readRestEvery ? Math.floor(n / settings.readRestEvery) : 0) * settings.readRestSeconds;

@@ -22,6 +22,8 @@ const props = defineProps({
   whitelistCount: Number,
   /** {requests, seconds}，均为 [最少, 最多] */
   estimate: Object,
+  /** 关注正在同步时：{read, total}，本次只扫描已读到的人 */
+  reading: Object,
   busy: Boolean,
   previewPending: Boolean,
   previewError: String,
@@ -188,6 +190,7 @@ const partial = computed(() => props.draft.conditions.some(atLeast));
 
     <footer>
       <p class="summary" aria-live="polite">
+        <span v-if="reading" class="aux reading">关注还在同步，本次只扫描已读到的 {{ formatNumber(reading.read) }} 人<template v-if="reading.total">（共 {{ formatNumber(reading.total) }}）</template></span>
         <template v-if="problem">{{ problem }}</template>
         <template v-else-if="previewError">{{ previewError }}</template>
         <template v-else-if="previewPending">正在计算本地预览</template>
@@ -387,6 +390,9 @@ footer {
   padding: var(--s3) 0;
   border-top: 1px solid var(--line);
   background: var(--bg);
+}
+.reading {
+  display: block;
 }
 .summary {
   min-width: 0;

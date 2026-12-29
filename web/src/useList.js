@@ -1,9 +1,9 @@
 // 分页列表（作品类与用户类）。随查询、账号变化重新加载，相关任务结束后刷新已加载部分。
 
 import { computed, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue';
-import { BULK, captureSubmission, readPages } from './submission.js';
+import { BULK, captureSubmission, changedMessage, readPages } from './submission.js';
 import { api, ApiError, on } from './api.js';
-import { account, accounts, dataInvalidation, dataRevision, dismissConfirm, page as activePage, selection, toast } from './stores.js';
+import { account, accounts, dataGrowth, dataInvalidation, dataRevision, dismissConfirm, page as activePage, selection, toast } from './stores.js';
 import { itemId } from './format.js';
 
 export const PAGE_SIZE = 60;
@@ -87,7 +87,9 @@ export function useList(source, query) {
     try {
       const data = await page(accounts.currentId, query(), list.value.length);
       if (current !== seq) return;
-      list.value = list.value.concat(data.list);
+      // 同步途中旧记录会往后移，跳过已经显示的
+      const shown = new Set(list.value.map(itemId));
+      list.value = list.value.concat(data.list.filter((item) => !shown.has(itemId(item))));
       total.value = data.list.length ? data.total : list.value.length;
     } catch (e) {
       if (current !== seq) return;
@@ -115,7 +117,13 @@ export function useList(source, query) {
     const account = accounts.currentId;
     const frozen = { ...params };
     return captureSubmission({ ids, account, scope: () => JSON.stringify([generation, query()]),
-      read: () => readPages((offset) => page(account, { ...frozen, limit: BULK }, offset)) });
+      read: async () => {
+        for (let i = 0; ; i++) {
+          try { return await readPages((offset) => page(account, { ...frozen, limit: BULK }, offset)); }
+          // 同步正在往列表里加内容，读到一半总数变了就重读
+          catch (e) { if (i === 4 || e.message !== changedMessage) throw e; }
+        }
+      } });
   }
 
   function remove(ids) {
@@ -148,6 +156,21 @@ export function useList(source, query) {
     error.value = null;
     busy.value = true;
     return want;
+  }
+
+  /** 同步途中有新内容：原地更新已显示的部分和总数，选择、确认框和滚动位置都不动 */
+  async function extend() {
+    if (waitingRevision || pendingCheck || busy.value || error.value || total.value == null) return;
+    const current = seq;
+    const before = list.value;
+    const want = Math.min(BULK, Math.max(PAGE_SIZE, before.length));
+    let data;
+    try { data = await page(accounts.currentId, { ...query(), limit: want }, 0); }
+    catch (e) { if (e instanceof ApiError) return; throw e; } // 读到下一页时会再更新
+    if (current !== seq || busy.value || list.value !== before) return;
+    const shown = new Set(data.list.map(itemId));
+    list.value = data.list.concat(before.slice(want).filter((item) => !shown.has(itemId(item))));
+    total.value = data.total;
   }
 
   function refresh() {
@@ -189,6 +212,7 @@ export function useList(source, query) {
       else refresh();
     },
   );
+  watch(() => dataGrowth(accounts.currentId, kind()), extend);
   const offReconnect = on('reconnect', refresh);
   onScopeDispose(() => {
     offReconnect();

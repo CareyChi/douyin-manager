@@ -16,7 +16,9 @@ attempt(async () => (settings.value = await api.settings()));
 /** 已在同步或排队中的列表不能重复选 */
 const busy = computed(() => new Set(activeJobs.value
   .filter((j) => j.type === 'sync' && j.account_id === owner)
-  .flatMap((j) => j.params?.kinds ?? SYNC_KINDS.map((k) => k.kind))));
+  .flatMap((j) => (j.params?.kinds ?? SYNC_KINDS.map((k) => k.kind)).filter((k) => !j.progress?.[k]?.done))
+  // 扫描开始时可能先自己读一遍关注
+  .concat(activeJobs.value.some((j) => j.type === 'scan' && j.account_id === owner && !j.total && j.progress) ? ['following'] : [])));
 
 const here = SYNC_KINDS.find((k) => k.path === syncPicker.path)?.kind;
 const picked = ref(new Set(here ? [here] : JSON.parse(localStorage.getItem(STORE) ?? '[]')));
