@@ -310,7 +310,7 @@ test('扫描途中可以打开或关闭直接取关，以结束时为准；重�
 });
 
 test('取消的扫描重试失败项后不再直接取关；正常结束的重试只补新命中的',async t=>{
-  const db=openDb(':memory:');t.after(()=>db.close());db.accounts.put({id:'a',mode:'profile',sec_uid:'owner-a'});
+  const db=openDb(':memory:');db.accounts.put({id:'a',mode:'profile',sec_uid:'owner-a'});
   const until=async f=>{for(let i=0;i<200;i++){if(f())return;await new Promise(r=>setTimeout(r,5));}assert.fail('等待超时');};
   const add=(k,n)=>{for(let i=0;i<n;i++){db.users.put({sec_uid:k+i,nickname:k+i});db.user_rel.put({account_id:'a',kind:'following',sec_uid:k+i,pos:i,mutual:0});}};
   let bad='a3',hang='a25',release;const removed=[];
@@ -319,7 +319,7 @@ test('取消的扫描重试失败项后不再直接取关；正常结束的重�
     const id=query.sec_user_id;if(id===hang)await new Promise(r=>{release=r;});
     if(id===bad)return {status_code:0,user:{sec_uid:'someone-else'}};
     return {status_code:0,user:{sec_uid:id,nickname:id,aweme_count:0}};}};
-  const queue=createQueue({db,demo:true,getSession:async()=>session});t.after(()=>queue.close());
+  const queue=createQueue({db,demo:true,getSession:async()=>session});t.after(async()=>{await queue.close();db.close();});
   queue.register('unfollow',{kind:'write',async run(ctx,{target_id}){removed.push(target_id);db.user_rel.remove('a','following',target_id);}});registerClean(queue);
   const params={conditions:['zero'],protectMutual:true,autoUnfollow:true};
   add('a',45);db.markSynced('a','following',Math.floor(Date.now()/1000));
