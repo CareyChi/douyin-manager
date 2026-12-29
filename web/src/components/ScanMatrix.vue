@@ -43,6 +43,11 @@ const spoken = ref('');
 
 const nodes = new Map();
 let ctx;
+/** 静止的点画在底图上，只在有变化时重画；逐帧动画只叠加正在动的点和光晕 */
+const base = document.createElement('canvas');
+let stale = true;
+/** 正在处理的点 */
+let running = [];
 let colors = {};
 let size = { width: 0, height: 0, dpr: 1 };
 let frame = 0;
@@ -136,6 +141,7 @@ function layout() {
   zones.value = list;
   setHover(null);
   if (document.activeElement === canvas.value) point(nodes.get(cursor));
+  stale = true;
   start();
 }
 
@@ -168,6 +174,7 @@ function step(now) {
     if (t >= 1) {
       Object.assign(n, n.to);
       n.start = 0;
+      stale = true;
       continue;
     }
     moving = true;
@@ -189,11 +196,6 @@ function start() {
   if (!frame) frame = requestAnimationFrame(step);
 }
 
-const circle = (path, x, y, r) => {
-  path.moveTo(x + r, y);
-  path.arc(x, y, r, 0, TAU);
-};
-
 function styleOf(node) {
   const mark = props.marks.get(node.id);
   if (node.picked) return mark === 'failed' ? 'failed' : 'off';
@@ -202,58 +204,78 @@ function styleOf(node) {
   return 'soft';
 }
 
-function paint(style, path) {
+/** 用同一样式画出一组圆。不用 Path2D：上万个点逐帧新建时，浏览器回收不及会耗尽内存 */
+function paint(g, style, circles) {
+  g.beginPath();
+  for (const [x, y, r] of circles) {
+    g.moveTo(x + r, y);
+    g.arc(x, y, r, 0, TAU);
+  }
   if (style === 'soft' || style === 'faint') {
-    ctx.fillStyle = colors[style];
-    ctx.fill(path);
+    g.fillStyle = colors[style];
+    g.fill();
   } else if (style === 'mark') {
-    ctx.fillStyle = colors.mark;
-    ctx.fill(path);
-    ctx.strokeStyle = colors.ring;
-    ctx.lineWidth = Math.max(0.75, pitch * 0.09);
-    ctx.stroke(path);
+    g.fillStyle = colors.mark;
+    g.fill();
+    g.strokeStyle = colors.ring;
+    g.lineWidth = Math.max(0.75, pitch * 0.09);
+    g.stroke();
   } else {
-    ctx.strokeStyle = colors[style === 'failed' ? 'danger' : 'soft'];
-    ctx.lineWidth = Math.max(1, pitch * 0.12);
-    ctx.stroke(path);
+    g.strokeStyle = colors[style === 'failed' ? 'danger' : 'soft'];
+    g.lineWidth = Math.max(1, pitch * 0.12);
+    g.stroke();
   }
 }
 
 const inset = (style, r) => (style === 'protected' || style === 'off' || style === 'failed' ? Math.max(0, r - Math.max(1, pitch * 0.12) / 2) : r);
 
-function draw(now = performance.now()) {
-  ctx.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);
-  ctx.clearRect(0, 0, size.width, size.height);
+/** 画出静止（moving 为假）或过渡中的点 */
+function plot(g, moving) {
   const batch = {};
-  const running = [];
   for (const n of nodes.values()) {
-    if (n.a <= 0.01) continue;
+    if (Boolean(n.start) !== moving || n.a <= 0.01) continue;
     const style = styleOf(n);
-    if (props.marks.get(n.id) === 'now') running.push(n);
     if (n.a >= 0.99 && (n.l <= 0.01 || n.l >= 0.99)) {
       const key = n.l >= 0.99 ? 'mark' : style;
-      circle((batch[key] ??= new Path2D()), n.x, n.y, key === 'mark' ? n.r * 1.2 : inset(key, n.r));
+      (batch[key] ??= []).push([n.x, n.y, key === 'mark' ? n.r * 1.2 : inset(key, n.r)]);
       continue;
     }
-    // 过渡中的点单独画
+    // 半透明的点单独画
     if (n.l < 0.99) {
-      ctx.globalAlpha = n.a;
-      const path = new Path2D();
-      circle(path, n.x, n.y, inset(style, n.r));
-      paint(style, path);
+      g.globalAlpha = n.a;
+      paint(g, style, [[n.x, n.y, inset(style, n.r)]]);
     }
     if (n.l > 0.01) {
-      ctx.globalAlpha = n.a * n.l;
-      const path = new Path2D();
-      circle(path, n.x, n.y, n.r * (1 + 0.2 * n.l));
-      paint('mark', path);
+      g.globalAlpha = n.a * n.l;
+      paint(g, 'mark', [[n.x, n.y, n.r * (1 + 0.2 * n.l)]]);
     }
-    ctx.globalAlpha = 1;
+    g.globalAlpha = 1;
   }
-  for (const key of ['faint', 'soft', 'protected', 'off', 'failed', 'mark']) if (batch[key]) paint(key, batch[key]);
+  for (const key of ['faint', 'soft', 'protected', 'off', 'failed', 'mark']) if (batch[key]) paint(g, key, batch[key]);
+}
+
+function drawBase() {
+  stale = false;
+  // 重设尺寸同时清空
+  base.width = canvas.value.width;
+  base.height = canvas.value.height;
+  const g = base.getContext('2d');
+  g.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);
+  plot(g, false);
+  running = [...nodes.values()].filter((n) => props.marks.get(n.id) === 'now');
+}
+
+function draw(now = performance.now()) {
+  if (stale) drawBase();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.value.width, canvas.value.height);
+  ctx.drawImage(base, 0, 0);
+  ctx.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);
+  plot(ctx, true);
 
   // 正在处理的点向外扩散一圈荧光
   for (const n of running) {
+    if (n.a <= 0.01) continue;
     const t = reducedMotion() ? 0.4 : (now % 900) / 900;
     ctx.globalAlpha = 1 - t * 0.8;
     ctx.strokeStyle = colors.mark;
@@ -281,6 +303,7 @@ function recolor() {
     probe.value.style.color = `var(${name})`;
     colors[key] = getComputedStyle(probe.value).color;
   }
+  stale = true;
   if (size.width) draw();
 }
 
@@ -393,7 +416,8 @@ let observer;
 const scheme = window.matchMedia('(prefers-color-scheme: dark)');
 
 watch(() => [props.ids, props.marks, props.lit, props.picked, props.off, props.gone, props.gather], layout);
-watch(() => [props.marks, props.hot], start);
+watch(() => props.marks, () => { stale = true; start(); });
+watch(() => props.hot, start);
 watch(theme, recolor, { flush: 'post' });
 
 onMounted(() => {
