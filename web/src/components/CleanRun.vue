@@ -3,6 +3,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { Pause, Play, RotateCcw, UserPlus, X } from '@lucide/vue';
 import AnimatedNumber from './AnimatedNumber.vue';
+import ConditionTally from './ConditionTally.vue';
 import LoadMore from './LoadMore.vue';
 import ProgressBar from './ProgressBar.vue';
 import UiButton from './UiButton.vue';
@@ -16,6 +17,8 @@ import { useLeavePin } from '../motion.js';
 import { ACTIVE, isJobConnected } from './jobUtils.js';
 
 const props = defineProps({
+  /** 左侧还留着的人按条件计数 [{key, count}] */
+  tally: { type: Array, default: () => [] },
   job: { type: Object, required: true },
   /** [{sec_uid, nickname, avatar, status, message, retryable}]，按执行顺序 */
   rows: { type: Array, required: true },
@@ -140,6 +143,7 @@ async function cancel() {
         <span v-if="failed.length" class="bad">失败 {{ failed.length }}</span>
         <span>{{ eta }}</span>
       </p>
+      <ConditionTally v-if="tally.length" class="tally" :rows="tally" label="各条件待取关人数" />
       <p v-if="job.status === 'paused' && job.message && job.message !== '已暂停'" class="message" role="status">{{ job.message }}</p>
       <div class="controls">
         <UiButton v-if="job.status === 'paused' && !connected" @click="connectAccount(job.account_id)">重新连接</UiButton>
@@ -219,6 +223,9 @@ async function cancel() {
 </template>
 
 <style scoped>
+.tally {
+  margin-top: var(--s4);
+}
 h2 {
   font-size: var(--fs-head);
 }

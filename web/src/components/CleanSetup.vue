@@ -5,7 +5,7 @@ import { Check, ChevronDown, Clock, ScanSearch, X } from '@lucide/vue';
 import SegmentedControl from './SegmentedControl.vue';
 import UiButton from './UiButton.vue';
 import UiSwitch from './UiSwitch.vue';
-import { previewIncomplete, wordError, wordListError } from './cleanState.js';
+import { conditionColor, previewIncomplete, wordError, wordListError } from './cleanState.js';
 import { formatDuration, formatNumber } from '../format.js';
 
 const props = defineProps({
@@ -149,6 +149,7 @@ const partial = computed(() => props.draft.conditions.some(atLeast));
             </button>
           </div>
           <span class="count" :title="`本地资料中${atLeast(row.key) ? '至少' : ''}符合 ${counts[row.key]} 人`">
+            <i v-if="has(row.key)" class="tint" :style="{ background: conditionColor(row.key) }" aria-hidden="true" />
             <span v-if="atLeast(row.key)" class="least">至少</span>{{ previewPending && ['bio', 'keyword'].includes(row.key) ? '…' : formatNumber(counts[row.key]) }}
           </span>
         </div>

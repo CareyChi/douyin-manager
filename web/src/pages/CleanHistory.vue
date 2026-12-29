@@ -7,7 +7,7 @@ import { account, accounts, closeUser, confirm, connectAccount, dismissConfirm, 
 import { captureSubmission } from '../submission.js';
 import { formatDuration, formatNumber } from '../format.js';
 import { chooseAccount } from '../components/connectFlow.js';
-import { CONDITIONS, estimateWrite, keptIds, startRefollow } from '../components/cleanState.js';
+import { CONDITIONS, byCondition, codesOf, estimateWrite, keptIds, startRefollow, tintOf } from '../components/cleanState.js';
 import CleanReview from '../components/CleanReview.vue';
 import HistoryRun from '../components/HistoryRun.vue';
 import LoadMore from '../components/LoadMore.vue';
@@ -65,14 +65,16 @@ const picks = computed(() => new Map(hits.value.map(u => [u.sec_uid, u])));
 const dots = computed(() => record.value?.dots ?? []);
 const ids = computed(() => dots.value.map(([id]) => id));
 const marks = computed(() => new Map(dots.value.map(([id, mark]) => [id, ['clear','hit'].includes(mark) ? 'done' : mark])));
-const cluster = computed(() => hits.value.map(u => u.sec_uid));
+const codes = computed(() => new Map(hits.value.map(u => [u.sec_uid, codesOf(u)])));
+const tints = computed(() => new Map([...codes.value].map(([id, list]) => [id, tintOf(list, condition.value)])));
+const cluster = computed(() => byCondition(hits.value.map(u => u.sec_uid), codes.value));
 const dimmed = computed(() => new Set(hits.value.filter(u => auditing.value ? !selection.has(u.sec_uid) : u.outcome !== 'done').map(u => u.sec_uid)));
 const unknown = computed(() => new Map((record.value?.unknown_list ?? []).map(u => [u.sec_uid, u])));
 const markLabel = { clear: '未命中', protected: '已保护', todo: '未检查', failed: '未能判断' };
 const dotStatus = computed(() => new Map(dots.value));
 function describe(id) {
   const u = picks.value.get(id);
-  return u ? u.nickname + ' · ' + outcomes[u.outcome] : unknown.value.get(id)?.nickname ?? markLabel[dotStatus.value.get(id)] ?? '';
+  return u ? [u.nickname, codesOf(u).map(c => CONDITIONS[c].short).join('、'), outcomes[u.outcome]].filter(Boolean).join(' · ') : unknown.value.get(id)?.nickname ?? markLabel[dotStatus.value.get(id)] ?? '';
 }
 const canOpen = id => !external.value && Boolean(owner.value) && (picks.value.has(id) || unknown.value.has(id));
 function dot(id) {
@@ -376,7 +378,7 @@ const actions = computed(() => condition.value === 'unknown' || run.value ? [] :
       <HistoryRun v-if="run" :key="run.id" :job="run" :people="picks" @close="submitted = null; load(true)" />
       <div v-else class="history-layout">
         <div class="plot-column">
-          <ScanMatrix snapshot :ids="ids" :marks="marks" :picked="cluster" :gather="!!cluster.length" :off="dimmed" :hot="hover" :describe="describe" :can-open="canOpen" rest-label="其余" @dot="dot" />
+          <ScanMatrix snapshot :tints="tints" :ids="ids" :marks="marks" :picked="cluster" :gather="!!cluster.length" :off="dimmed" :hot="hover" :describe="describe" :can-open="canOpen" rest-label="其余" @dot="dot" />
           <p class="legend aux"><i />{{ auditing ? '已选' : '已取关' }} <i class="rest" />{{ auditing ? '未选' : '其他结果' }}</p>
         </div>
         <div class="review-panel">
@@ -408,7 +410,7 @@ const actions = computed(() => condition.value === 'unknown' || run.value ? [] :
 .history-layout { display:grid; grid-template-columns:minmax(0,3fr) minmax(0,7fr); align-items:start; gap:var(--s6); }
 .plot-column { position:sticky; top:var(--s5); height:clamp(330px,55vh,760px); }
 .legend { text-align:center; margin:0; }
-.legend i { display:inline-block; width:8px; height:8px; border-radius:50%; margin:0 var(--s1) 0 var(--s3); background:var(--mark); box-shadow:inset 0 0 0 1px var(--dot-ring); }
+.legend i { display:inline-block; width:8px; height:8px; border-radius:50%; margin:0 var(--s1) 0 var(--s3); background:var(--dot-soft); }
 .legend i.rest { background:transparent; box-shadow:inset 0 0 0 1.5px var(--dot-soft); }
 .review-panel { min-width:0; }
 .filters { justify-content:space-between; padding-bottom:var(--s2); }

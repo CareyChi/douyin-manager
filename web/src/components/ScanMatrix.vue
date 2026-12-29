@@ -2,6 +2,7 @@
 // 清理关注的点阵：每个关注的人固定占一格；命中时只有这一个点沿弧线飞到“命中”一侧，其余不动。
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import AnimatedNumber from './AnimatedNumber.vue';
+import { CONDITIONS, conditionColor } from './cleanState.js';
 import { easeInOut, reducedMotion } from '../motion.js';
 import { theme } from '../stores.js';
 
@@ -12,6 +13,8 @@ const props = defineProps({
   marks: { type: Map, default: () => new Map() },
   /** 原位点亮 */
   lit: { type: Set, default: () => new Set() },
+  /** id -> 条件键，点亮的点用该条件的颜色；没有的用荧光色 */
+  tints: { type: Map, default: () => new Map() },
   /** 聚到命中区的 id，按出现顺序 */
   picked: { type: Array, default: () => [] },
   /** 命中区里取消勾选的 id */
@@ -221,8 +224,9 @@ function styleOf(node) {
 const HOLLOW = new Set(['protected', 'off', 'failed']);
 
 /** 用同一样式画出一组圆。不用 Path2D：上万个点逐帧新建时，浏览器回收不及会耗尽内存 */
-function paint(g, style, circles) {
-  if (HOLLOW.has(style)) return hollow(g, style, circles);
+function paint(g, key, circles) {
+  const [style, tint] = key.split(':');
+  if (HOLLOW.has(style)) return hollow(g, style, circles, colors.tints[tint]);
   g.beginPath();
   for (const [x, y, r] of circles) {
     g.moveTo(x + r, y);
@@ -230,6 +234,9 @@ function paint(g, style, circles) {
   }
   if (style === 'soft' || style === 'faint') {
     g.fillStyle = colors[style];
+    g.fill();
+  } else if (tint) {
+    g.fillStyle = colors.tints[tint];
     g.fill();
   } else if (style === 'mark') {
     g.fillStyle = colors.mark;
@@ -241,8 +248,8 @@ function paint(g, style, circles) {
 }
 
 /** 空心圆：线宽算在半径内。半径不超过线宽时本就没有空心，直接画实心点并保证看得见 */
-function hollow(g, style, circles) {
-  const color = colors[style === 'failed' ? 'danger' : 'soft'];
+function hollow(g, style, circles, tint) {
+  const color = tint ?? colors[style === 'failed' ? 'danger' : 'soft'];
   const width = Math.max(1, pitch * 0.12);
   g.beginPath();
   for (const [x, y, r] of circles) {
@@ -261,7 +268,11 @@ function hollow(g, style, circles) {
     g.arc(x, y, dot, 0, TAU);
   }
   g.fillStyle = color;
+  // 同色的实心点表示已选，画不出空心时用深浅区分
+  const alpha = g.globalAlpha;
+  if (tint) g.globalAlpha = alpha * 0.35;
   g.fill();
+  g.globalAlpha = alpha;
 }
 
 /** 画出静止（moving 为假）或过渡中的点 */
@@ -269,10 +280,13 @@ function plot(g, moving) {
   const batch = {};
   for (const n of nodes.values()) {
     if (Boolean(n.start) !== moving || n.a <= 0.01) continue;
-    const style = styleOf(n);
+    const tint = props.tints.get(n.id) ? `:${props.tints.get(n.id)}` : '';
+    const plain = styleOf(n);
+    const style = plain === 'off' ? plain + tint : plain;
+    const mark = 'mark' + tint;
     if (n.a >= 0.99 && (n.l <= 0.01 || n.l >= 0.99)) {
-      const key = n.l >= 0.99 ? 'mark' : style;
-      (batch[key] ??= []).push([n.x, n.y, key === 'mark' ? n.r * 1.2 : n.r]);
+      const lit = n.l >= 0.99;
+      (batch[lit ? mark : style] ??= []).push([n.x, n.y, lit ? n.r * 1.2 : n.r]);
       continue;
     }
     // 半透明的点单独画
@@ -282,11 +296,12 @@ function plot(g, moving) {
     }
     if (n.l > 0.01) {
       g.globalAlpha = n.a * n.l;
-      paint(g, 'mark', [[n.x, n.y, n.r * (1 + 0.2 * n.l)]]);
+      paint(g, mark, [[n.x, n.y, n.r * (1 + 0.2 * n.l)]]);
     }
     g.globalAlpha = 1;
   }
   for (const key of ['faint', 'soft', 'protected', 'off', 'failed', 'mark']) if (batch[key]) paint(g, key, batch[key]);
+  for (const key in batch) if (key.includes(':')) paint(g, key, batch[key]);
 }
 
 function drawBase() {
@@ -339,6 +354,11 @@ function recolor() {
   for (const [key, name] of Object.entries(names)) {
     probe.value.style.color = `var(${name})`;
     colors[key] = getComputedStyle(probe.value).color;
+  }
+  colors.tints = {};
+  for (const key of Object.keys(CONDITIONS)) {
+    probe.value.style.color = conditionColor(key);
+    colors.tints[key] = getComputedStyle(probe.value).color;
   }
   stale = true;
   if (size.width) draw();
@@ -454,7 +474,7 @@ let observer;
 const scheme = window.matchMedia('(prefers-color-scheme: dark)');
 
 watch(() => [props.ids, props.marks, props.lit, props.picked, props.off, props.gone, props.gather], layout);
-watch(() => props.marks, () => { stale = true; start(); });
+watch(() => [props.marks, props.tints], () => { stale = true; start(); });
 watch(() => props.hot, start);
 watch(theme, recolor, { flush: 'post' });
 

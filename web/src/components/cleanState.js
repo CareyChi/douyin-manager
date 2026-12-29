@@ -19,6 +19,23 @@ export const CONDITIONS = {
   keyword: { reason: '命中自定义关键词', short: '关键词' },
 };
 
+const ORDER = Object.keys(CONDITIONS);
+export const conditionColor = (key) => `var(--c-${key})`;
+export const codesOf = (user) => user.evidence.map((e) => e.code);
+/** 圆点按哪个条件着色：命中多条时取排在最前的；正按某个条件查看时，符合的人用那个条件的颜色 */
+export const tintOf = (codes, filter) => (codes.includes(filter) ? filter : ORDER.find((k) => codes.includes(k)));
+/** 同一颜色的排在一起，组内保持原顺序 */
+export const byCondition = (ids, codes) => {
+  const rank = new Map(ids.map((id) => [id, ORDER.indexOf(tintOf(codes.get(id) ?? []))]));
+  return [...ids].sort((a, b) => rank.get(a) - rank.get(b));
+};
+/** 每个条件的命中人数，同一人可计入多条 */
+export function tally(codeLists, conditions) {
+  const count = new Map();
+  for (const codes of codeLists) for (const key of codes) count.set(key, (count.get(key) ?? 0) + 1);
+  return ORDER.filter((key) => conditions.includes(key)).map((key) => ({ key, count: count.get(key) ?? 0 }));
+}
+
 export const shortReason = (reason) => Object.values(CONDITIONS).find((c) => c.reason === reason)?.short ?? reason;
 
 // 长度口径与后端一致：去除首尾空白后按 JS 字符串长度校验。

@@ -3,11 +3,12 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { Pause, Play, X } from '@lucide/vue';
 import AnimatedNumber from './AnimatedNumber.vue';
+import ConditionTally from './ConditionTally.vue';
 import ProgressBar from './ProgressBar.vue';
 import UiButton from './UiButton.vue';
 import UiImage from './UiImage.vue';
 import UiSwitch from './UiSwitch.vue';
-import { shortReason } from './cleanState.js';
+import { codesOf, shortReason, tally } from './cleanState.js';
 import { accounts, connectAccount, confirm, jobAction, openUser } from '../stores.js';
 import { formatDuration, formatNumber } from '../format.js';
 
@@ -35,6 +36,7 @@ const title = computed(() => {
 /** 扫描前先读取关注列表，此时还没有扫描对象 */
 const reading = computed(() => (props.job.total ? null : syncProgress(props.job)));
 
+const perCondition = computed(() => tally(props.hits.map(codesOf), props.job.params.conditions));
 const latest = computed(() => [...props.hits].reverse().slice(0, 6));
 
 // 按本次看到的速度估算剩余时间
@@ -85,6 +87,7 @@ const resumeIn = computed(() => {
       <span class="swipe is-on"><AnimatedNumber :value="hits.length" /></span>
       <span class="unit">人命中</span>
     </p>
+    <ConditionTally class="tally" :rows="perCondition" label="各条件命中人数" />
 
     <ProgressBar :value="reading ? reading.read : processed" :max="(reading ? reading.total : job.total) || 1" :paused="job.status !== 'running'" label="扫描进度" />
     <p class="progress aux">
@@ -133,6 +136,9 @@ h2 {
   font-size: 72px;
   font-weight: 800;
   line-height: 1.15;
+}
+.tally {
+  margin-bottom: var(--s5);
 }
 .unit {
   color: var(--text-2);

@@ -105,6 +105,16 @@ textarea::placeholder {
   white-space: nowrap;
 }
 
+/* 清理条件的颜色圆点，总与条件名称同时出现 */
+.tint {
+  display: inline-block;
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-right: var(--s1);
+  border-radius: 50%;
+}
+
 .muted {
   color: var(--text-2);
 }

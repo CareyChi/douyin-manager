@@ -31,6 +31,19 @@
   --dot-faint: color-mix(in srgb, var(--text) 20%, var(--bg));
   --dot-ring: color-mix(in srgb, var(--on-mark) 70%, transparent);
 
+  /* 清理条件，每条一色；键与 cleanState.js 的 CONDITIONS 一致 */
+  --c-bio: light-dark(#ab1989, #d62ab7);
+  --c-zero: light-dark(#35a570, #27c28c);
+  --c-inactive: light-dark(#d9602d, #f99e2d);
+  --c-muted: light-dark(#1c2663, #3e7cc4);
+  --c-canceled: light-dark(#db8098, #fda3be);
+  --c-banned: light-dark(#6e3022, #9c560f);
+  --c-notFollowingBack: light-dark(#6437f6, #935ff7);
+  --c-private: light-dark(#3babba, #48dbf4);
+  --c-business: light-dark(#cc9601, #f6e841);
+  --c-lowFollowers: light-dark(#135dc0, #51a2f9);
+  --c-keyword: light-dark(#788a1d, #a5d66e);
+
   --font: system-ui, 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
   --fs-title: 40px;
   --fs-head: 20px;

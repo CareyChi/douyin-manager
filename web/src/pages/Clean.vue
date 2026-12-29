@@ -11,7 +11,7 @@ import PageShell from '../components/PageShell.vue';
 import ScanMatrix from '../components/ScanMatrix.vue';
 import StateView from '../components/StateView.vue';
 import UiButton from '../components/UiButton.vue';
-import { CONDITIONS, estimateScan, estimateWrite, keptIds, loadSaved, persist, saveKept, previewer, review, wordListError } from '../components/cleanState.js';
+import { CONDITIONS, byCondition, codesOf, estimateScan, estimateWrite, keptIds, loadSaved, persist, saveKept, previewer, review, shortReason, tally, tintOf, wordListError } from '../components/cleanState.js';
 import { useCleanItems } from '../components/cleanItems.js';
 import { BULK, captureSubmission, readPages } from '../submission.js';
 import { api, on } from '../api.js';
@@ -543,12 +543,21 @@ const marks = computed(() => {
   }
   return result;
 });
-// 执行时只有本次取关的人留在左侧，没勾选的飞回原位
+/** 每个命中的人符合的条件；取关后不在关注列表里的也要有 */
+const hitCodes = computed(() => new Map(scanItems.value.filter((i) => i.snapshot?.status === 'hit').map((i) => [i.target_id, codesOf({ evidence: i.snapshot.evidence ?? [] })])));
+const tints = computed(() => {
+  if (stage.value !== 'setup') return new Map([...hitCodes.value].map(([id, codes]) => [id, tintOf(codes, stage.value === 'review' ? filter.value : 'all')]));
+  const chosen = saved.conditions;
+  return new Map([...matched.value].map((id) => [id, tintOf(codes.value.get(id).filter((k) => chosen.includes(k)))]));
+});
+// 执行时只有本次取关的人留在左侧，没勾选的飞回原位。扫描中按命中先后排，扫完后同一条件的排在一起
 const picked = computed(() => {
   if (stage.value === 'setup') return [];
-  if (stage.value === 'run') return [...run.items.value.keys()];
-  return hits.value.map((u) => u.sec_uid);
+  if (stage.value === 'run') return byCondition([...run.items.value.keys()], hitCodes.value);
+  const list = hits.value.map((u) => u.sec_uid);
+  return stage.value === 'review' ? byCondition(list, hitCodes.value) : list;
 });
+const runTally = computed(() => tally(picked.value.filter((id) => !gone.value.has(id)).map((id) => hitCodes.value.get(id) ?? []), conditions.value));
 const off = computed(() => {
   if (stage.value === 'review') return new Set(picked.value.filter((id) => !selection.has(id)));
   if (stage.value === 'run') return new Set(picked.value.filter((id) => marks.value.get(id) === 'failed'));
@@ -568,7 +577,7 @@ const describe = (id) => {
   const user = byId.value.get(id);
   if (!user) return '';
   const reasons = review.reasons.get(id);
-  if (reasons) return `${user.nickname} · ${reasons.length > 1 ? `${reasons.length} 个原因` : reasons[0]}`;
+  if (reasons) return `${user.nickname} · ${reasons.map(shortReason).join('、')}`;
   return user.whitelisted ? `${user.nickname} · 白名单` : user.nickname;
 };
 function openDot(id) {
@@ -701,6 +710,7 @@ onBeforeUnmount(offOpen);
           :ids="ids"
           :marks="marks"
           :lit="litIds"
+          :tints="tints"
           :picked="picked"
           :off="off"
           :gone="gone"
@@ -747,7 +757,7 @@ onBeforeUnmount(offOpen);
 
           <div v-else-if="stage === 'run'">
             <StateView v-if="run.error.value" compact kind="error" :message="run.error.value" @action="run.reload()" />
-            <CleanRun v-else :job="runJob" :rows="runRows" :settings="settings" :refollows="refollowJobs" @close="closeRun" />
+            <CleanRun v-else :job="runJob" :rows="runRows" :tally="runTally" :settings="settings" :refollows="refollowJobs" @close="closeRun" />
           </div>
 
           <div v-else class="result">

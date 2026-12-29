@@ -6,7 +6,7 @@ import HighlightText from './HighlightText.vue';
 import LoadMore from './LoadMore.vue';
 import UiButton from './UiButton.vue';
 import UiImage from './UiImage.vue';
-import { CONDITIONS } from './cleanState.js';
+import { CONDITIONS, conditionColor } from './cleanState.js';
 import { openUser, selection } from '../stores.js';
 import { formatAgo, formatDate, formatNumber } from '../format.js';
 import { keepSelection, useLeavePin } from '../motion.js';
@@ -56,12 +56,6 @@ watch(
 );
 
 const tablist = ref(null);
-// 窄窗口里只露出一半的标签，选中后整个滚进来
-watch(
-  () => props.filter,
-  () => tablist.value?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
-  { flush: 'post' },
-);
 async function onTabKey(event) {
   const { length } = tabs.value;
   const at = indexOf(props.filter);
@@ -161,6 +155,7 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
           :tabindex="filter === t.key ? 0 : -1"
           @click="emit('update:filter', t.key)"
         >
+          <i v-if="CONDITIONS[t.key]" class="tint" :style="{ background: conditionColor(t.key) }" aria-hidden="true" />
           <span class="swipe swipe--line" :class="{ 'is-on': filter === t.key }">{{ t.label }}</span>
           <span class="n">{{ formatNumber(t.count) }}</span>
         </button>
@@ -237,7 +232,7 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
               <p v-if="history && !u.evidence.length && u.reasons.length" class="bio">{{ u.reasons.join('、') }}</p>
               <dl class="evidence">
                 <div v-for="e in u.evidence" :key="e.code" class="line">
-                  <dt><span class="tag">{{ CONDITIONS[e.code].short }}</span></dt>
+                  <dt><span class="tag"><i class="tint" :style="{ background: conditionColor(e.code) }" aria-hidden="true" />{{ CONDITIONS[e.code].short }}</span></dt>
                   <dd v-if="e.quotes">
                     <p v-for="q in quotesOf(u, e)" :key="q.key" class="quote">
                       <span class="source">{{ SOURCES[q.source] }}<template v-if="q.created_at">（{{ formatDate(q.created_at) }}）</template>：</span>
@@ -284,11 +279,10 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
 }
 .tabs {
   display: flex;
-  gap: var(--s5);
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s5);
   padding: var(--s1) 2px var(--s2);
-  overflow-x: auto;
   font-size: var(--fs-lead);
-  scrollbar-width: thin;
 }
 .tabs button {
   display: inline-flex;
@@ -302,6 +296,9 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
 .tabs button[aria-selected='true'] {
   color: var(--text);
   font-weight: 800;
+}
+.tabs .tint {
+  margin-right: 0;
 }
 .n {
   font-size: var(--fs-aux);
