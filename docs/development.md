@@ -61,8 +61,8 @@ Chrome 按各平台的标准安装位置查找，Windows 找不到时用 Edge，
 | 收藏夹 | `GET /collects/list/` | `cursor, count` | 已实测 |
 | 收藏夹内作品 | `GET /collects/video/list/` | `collects_id, cursor, count` | 已实测 |
 | 稍后再看 | `GET /watchlater/list/` | `offset, list_type=0, operate_type=0` | 已实测 |
-| 关注 | `GET /user/following/list/` | `user_id, sec_user_id, count=20, max_time, source_type`；首页 `source_type=4, max_time=0`，之后 `source_type=1`，`max_time` 取上页 `min_time` | 首页已实测，翻页待核实 |
-| 粉丝 | `GET /user/follower/list/` | 同上，`source_type` 待核实 | 待核实 |
+| 关注 | `GET /user/following/list/` | `user_id, sec_user_id, count=20, is_top=1, source_type=1, max_time`；首页 `max_time=0`，之后取上页 `min_time`。**每页都用 `source_type=1`**，首页用 4 会使第 2 页与第 1 页完全重复。每页实际返回可能少于 20，合并数会少于资料页关注数（平台隐藏了部分用户） | 翻页到底已实测 |
+| 粉丝 | `GET /user/follower/list/` | 同上，不带 `is_top` | 翻页已实测 |
 | 他人资料 | `GET /user/profile/other/` | `sec_user_id` | 已实测 |
 
 ### 3.2 写入
@@ -77,16 +77,16 @@ Chrome 按各平台的标准安装位置查找，Windows 找不到时用 Edge，
 | 移动到收藏夹 | `/collects/video/move/` | 放在**查询串**，请求体为空：`item_ids` 重复传多个，`item_type=2, to_collects_id, collects_name, update_collects_sort=true` | 已实测 |
 | 新建收藏夹 | `/collects/maintain/` | 放在**查询串**：`version_code=230000, version_name=23.0.0, action=1, collects_name, secret`；返回 `collects_info.collects_id_str` | 已实测 |
 | 删除收藏夹 | 同上 | `action=2, collects_id` | 已实测 |
-| 收藏夹改名 | 同上 | `action=0, collects_id, collects_name, secret` | **失败**：用 `version_code=170400` 返回 3002184“操作失败”；改用与新建相同的版本参数，待核实 |
+| 收藏夹改名、改可见范围 | 同上 | `action=0, collects_id, collects_name, secret` | 改可见范围已实测；改名在测试账号上返回 3002184“操作失败”，请求与网页端脚本一致，照常发送并显示平台返回的原因 |
 | 移出稍后再看 | `/watchlater/remove/` | 请求体为 JSON 字符串，请求头仍用表单类型：`remove_item_ids` 数组，`remove_type=0` | 已实测 |
-| 批量删除作品、改可见范围 | `/aweme/delete/multi/` | `aweme_ids`，`action_type`：0 删除，1 公开，2 私密，3 好友可见 | 未实测，账号没有作品 |
-| 移除粉丝 | `/remove/follower/` | `sec_user_id` | 未实测，不可还原 |
+| 批量删除作品、改可见范围 | `/aweme/delete/multi/` | `aweme_ids`，`action_type`：0 删除，1 公开，2 私密，3 好友可见 | 与网页端脚本一致；未实测，账号没有作品 |
+| 移除粉丝 | `/remove/follower/` | `sec_user_id` | 与网页端脚本一致；未实测，账号没有粉丝 |
 
 批量接口每次最多 50 条，返回的 `fatal_ids` 记为失败项。
 
 ### 3.3 错误码
 
-8 未登录，9 账号被封禁，3170 用户不存在，3009008 收藏太快，3009007 收藏受限。另据同类开源项目记录，读取过快时会返回 HTTP 444 或 502。
+8 未登录，9 账号被封禁，3170 用户不存在，3009008 收藏太快，3009007 收藏受限，3009006 名称含敏感词，2096 对方列表不可见。另据同类开源项目记录，读取过快时会返回 HTTP 444 或 502。
 
 ## 4. 功能
 
