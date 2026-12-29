@@ -35,10 +35,10 @@ web/     src/styles/ 设计变量与动画   src/components/ 公共组件
 
 两种方式都支持，拿到浏览器连接后走同一套代码：
 
-- **常用 Chrome**：用户在 `chrome://inspect/#remote-debugging` 打开开关，工具从 Chrome 用户目录（Windows `%LOCALAPPDATA%\Google\Chrome\User Data`，macOS `~/Library/Application Support/Google/Chrome`）的 `DevToolsActivePort` 读出端口与路径，连接 `ws://127.0.0.1:<端口><路径>`，用户在 Chrome 中点“允许”。适合只有一个账号、不想扫码。工具只操作自己新建的抖音标签页，不枚举、不读取其他标签页，断开时关闭自己的标签页。
-- **独立配置**：以 `--user-data-dir=<数据目录>/profiles/<ID> --remote-debugging-port=<端口>` 启动，首次扫码，之后最小化运行。适合多账号和长期使用。
+- **独立配置（默认）**：以 `--user-data-dir=<数据目录>/profiles/<ID> --remote-debugging-port=<端口>` 启动，首次扫码，之后自动最小化启动并保持登录，不需要调试开关或授权。登录失效时弹出窗口重新扫码。
+- **常用 Chrome（可选）**：用户在 `chrome://inspect/#remote-debugging` 打开开关，工具从 Chrome 用户目录（Windows `%LOCALAPPDATA%\Google\Chrome\User Data`，macOS `~/Library/Application Support/Google/Chrome`）的 `DevToolsActivePort` 读出端口与路径，连接 `ws://127.0.0.1:<端口><路径>`，用户在 Chrome 中点“允许”。每次启动工具都要重新允许一次，连接期间不再询问。工具只操作自己新建的抖音标签页，不枚举、不读取其他标签页，断开时关闭自己的标签页。
 
-添加账号时检测到开关已打开就默认选“常用 Chrome”，否则默认选“独立配置”。界面写明：调试开关打开期间，经允许的本机程序可以控制整个 Chrome，不用时应关闭。
+添加账号时始终默认“扫码登录”（独立配置）；“使用常用 Chrome”作为次要选项，选择后才显示开关的打开方法。界面写明：调试开关打开期间，经允许的本机程序可以控制整个 Chrome，不用时应关闭。
 
 登录判断：`/aweme/v1/web/user/profile/self/` 返回 `user.sec_uid` 为已登录，`status_code` 8 为未登录。
 
