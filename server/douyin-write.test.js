@@ -4,6 +4,7 @@ import {openDb} from './db.js';
 import {createDemoWorld,demoSession} from './demo.js';
 import {registerWrites,unlike,maintainFolder,changeWork,removeFollower,requestChecked} from './douyin.js';
 import {createQueue} from './jobs.js';
+import {importCleanups} from './cleanups.js';
 import {setTimeout as sleep} from 'node:timers/promises';
 
 function fixture(t){
@@ -243,4 +244,65 @@ test('登录换人未发出的取关不占每日次数，恢复后可继续',asy
   const {id}=q.create({account:'a',type:'unfollow',targets:['demo-u-5']}),wait=async s=>{for(let i=0;i<400&&q.get(id).status!==s;i++)await sleep(5);assert.equal(q.get(id).status,s,q.get(id).message);};
   await wait('paused');assert.equal(posts,0);
   changed=false;q.resume(id);await wait('done');assert.equal(posts,1);assert(!world.following.has('demo-u-5'));
+});
+
+function portableScan(db,owner,rows) {
+  const id='foreign-scan',hits_list=rows.map(([sec_uid,uid,mutual])=>({
+    sec_uid,uid,mutual,nickname:'模拟',avatar:'',signature:'',last_post_at:null,reasons:['私密账号'],
+    evidence:[{code:'private',reason:'私密账号',detail:'模拟'}],outcome:'kept',message:'',done_at:null,run:null,
+  }));
+  importCleanups(db,{app:'douyin-manager',kind:'cleanups',version:1,exported_at:1,records:[{id,imported:false,
+    account:{sec_uid:owner,nickname:'模拟来源'},conditions:['private'],mode:'any',params:{days:90,minFollowers:100,
+      protectMutual:true,sensitivity:'standard',scanPosts:true,customKeywords:[]},status:'done',created_at:1,finished_at:2,
+    total:rows.length,processed:rows.length,hits:rows.length,unfollowed:0,failed:0,unknown:0,hits_list,
+    unknown_list:[],dots:hits_list.map(r=>[r.sec_uid,'hit']),runs:[]}]});
+  return id;
+}
+test('导入取关：目标须同账号、在记录内、实时仍关注；使用现场资料并在发送边界重查保护',async t=>{
+  const {db,ctx,world,session,run}=fixture(t),original=session.request;
+  const keys=[6,7,8,9,10,11].map(i=>'demo-u-'+i),[ok,gone,mutual,unknown,late,pending]=keys;
+  ctx.params={scan:portableScan(db,world.self.sec_uid,keys.map(k=>[k,null,false]))};
+  // 这些人都没有本机 following 关系或用户资料。
+  const sent=[];let kind='normal';
+  session.request=async(m,p,args)=>{
+    if(m==='POST'){if(kind==='late')db.whitelist.set('a',late,true);return original(m,p,{...args,beforeSend(){args.beforeSend();sent.push(args.body.user_id);}});}
+    const r=await original(m,p,args);
+    if(p==='/user/profile/other/'&&args.query.sec_user_id===unknown){r.user.follow_status=1;delete r.user.follower_status;}
+    if(p==='/user/profile/other/'&&args.query.sec_user_id===pending)r.user.follow_status=4;
+    return r;
+  };
+  assert.match((await run('unfollow','demo-u-12')).message,/已同步/);
+  db.accounts.put({id:'a',mode:'profile',sec_uid:'another'});
+  assert.match((await run('unfollow',ok)).message,/已同步/);
+  db.accounts.put({id:'a',mode:'profile',sec_uid:world.self.sec_uid});
+  world.following.delete(gone);
+  assert.match((await run('unfollow',gone)).message,/已不在关注/);
+  assert.match((await run('unfollow',mutual)).message,/互相关注/);
+  await assert.rejects(run('unfollow',unknown),/无法核对互关/);
+  kind='late';assert.match((await run('unfollow',late)).message,/白名单/);kind='normal';
+  assert.deepEqual(sent,[]);
+  assert.equal((await run('unfollow',ok)).status,'done');
+  assert.equal((await run('unfollow',pending)).status,'done');
+  assert.deepEqual(sent,[world.people.get(ok).uid,world.people.get(pending).uid]);
+});
+test('导入记录里已注销或封禁的人：文件里的标识不可信，本机没有关注关系就不取关；同步过的照常取关',async t=>{
+  const {db,world,session}=fixture(t),raw=session.request;
+  const [forged,synced,live,victim]=[21,22,23,24].map(i=>'demo-u-'+i),uid=k=>world.people.get(k).uid;
+  // 文件把已注销的人指向白名单里的另一个人
+  const scan=portableScan(db,world.self.sec_uid,[[forged,uid(victim),false],[synced,uid(victim),false],[live,uid(victim),false]]);
+  db.whitelist.set('a',victim,true);
+  db.users.put({sec_uid:synced,uid:uid(synced)});db.user_rel.put({account_id:'a',kind:'following',sec_uid:synced,mutual:false});
+  const sent=[];
+  session.request=(m,p,args)=>{
+    if(p==='/user/profile/other/'&&args.query.sec_user_id!==live)return {status_code:3170};
+    if(m==='POST')return raw(m,p,{...args,beforeSend(){args.beforeSend();sent.push(args.body.user_id);}});
+    return raw(m,p,args);
+  };
+  const q=createQueue({db,demo:true,getSession:()=>session});t.after(()=>q.close());registerWrites(q);
+  const job=q.create({type:'unfollow',account:'a',targets:[forged,synced,live],params:{scan,protectMutual:true}});
+  for(let i=0;i<400&&!['done','failed'].includes(q.get(job.id).status);i++)await sleep(5);
+  const items=Object.fromEntries(q.get(job.id).items.map(x=>[x.target_id,x]));
+  assert.equal(items[forged].status,'failed');assert.match(items[forged].message,/先在本机同步关注/);
+  assert.equal(items[synced].status,'done');assert.equal(items[live].status,'done');
+  assert.deepEqual(sent,[uid(synced),uid(live)]);assert(world.following.has(victim));
 });

@@ -1,7 +1,7 @@
 <script setup>
 // 清理关注：选条件 → 扫描 → 确认取关，同一画面里左侧点阵连续过渡。
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
-import { ShieldCheck, UserMinus } from '@lucide/vue';
+import { History, ShieldCheck, UserMinus } from '@lucide/vue';
 import CleanReview from '../components/CleanReview.vue';
 import CleanRun from '../components/CleanRun.vue';
 import CleanScan from '../components/CleanScan.vue';
@@ -140,14 +140,12 @@ async function restoreJobs() {
 
 const mine = (type) => ownJobs.value.find((j) => j.type === type && (type !== 'unfollow' || j.params?.scan));
 const scanJob = computed(() => mine('scan') ?? null);
-const runJob = computed(() => {
-  const job = mine('unfollow');
-  if (!job) return null;
-  // 之后又扫描过，旧的取关结果不再显示
-  if (!ACTIVE.includes(job.status) && job.params.scan !== scanJob.value?.id) return null;
-  return job;
-});
-const refollowJob = computed(() => ownJobs.value.find((j) => j.type === 'follow' && runJob.value && j.params?.refollow === runJob.value.id) ?? null);
+// 历史页也能为其他扫描建立取关任务，主流程只接管最近一次本机扫描。
+const runJob = computed(() => scanJob.value
+  ? ownJobs.value.find(j => j.type === 'unfollow' && j.params?.scan === scanJob.value.id) ?? null
+  : null);
+const refollowJobs = computed(() => ownJobs.value.filter((j) => j.type === 'follow' && runJob.value && j.params?.refollow === runJob.value.id));
+const refollowJob = computed(() => refollowJobs.value[0] ?? null);
 watch(
   [() => jobsReady.value && scanJob.value?.id, () => jobsReady.value && runJob.value?.id, () => jobsReady.value && refollowJob.value?.id],
   ([scanId, runId, refollowId]) => {
@@ -365,14 +363,19 @@ watch([accountId, stage], () => (direct.value = false));
 /** 已设好条件，正等关注同步完 */
 const waiting = computed(() => stage.value === 'scan' && scanJob.value.status === 'queued' && Boolean(scanJob.value.params.afterSync));
 async function leaveWaiting() {
+  const owner = accountId.value;
   const { id } = scanJob.value;
-  if (!(await jobAction.cancel(id))) return false;
+  // 等待期间可能换了账号，不能把结果用到另一个账号上
+  if (!(await jobAction.cancel(id)) || accountId.value !== owner) return null;
   saved.dismissedScan = id;
-  return true;
+  return id;
 }
 async function scanNow() {
-  const { afterSync: _afterSync, ...params } = scanJob.value.params;
-  if (await leaveWaiting()) await startScan(params);
+  const id = await leaveWaiting();
+  if (!id) return;
+  // 取消后再读条件，刚改过的“直接取关”以服务端为准
+  const { afterSync: _afterSync, ...params } = getJob(id).params;
+  await startScan(params);
 }
 
 const confirmDirect = ({ conditions, mode, protectMutual }, confirmText) =>
@@ -384,10 +387,13 @@ const confirmDirect = ({ conditions, mode, protectMutual }, confirmText) =>
     danger: true,
   });
 /** 扫描途中改主意：打开要确认，关闭立即生效 */
+const changing = ref(false);
 async function changeDirect(on) {
   const { id, params } = scanJob.value;
   if (on && !(await confirmDirect(params, '打开'))) return;
+  changing.value = true;
   await jobAction.update(id, { autoUnfollow: on });
+  changing.value = false;
 }
 
 async function start(afterSync = false) {
@@ -434,18 +440,28 @@ async function unfollow() {
   if (!judging.value || !chosen.value.length) return;
   const owner = accountId.value;
   const job = scanJob.value;
+  // 已在其他未结束取关任务里的人，服务端会整批拒绝，先取消勾选并说明。
+  const inOtherJobs = async () => new Set((await api.cleanup(job.id)).active_targets);
+  const busy = await inOtherJobs();
+  if (!judging.value || accountId.value !== owner || scanJob.value?.id !== job.id) return;
+  const taken = chosen.value.filter((u) => busy.has(u.sec_uid));
+  if (taken.length) {
+    selection.set(taken, false);
+    toast(`${formatNumber(taken.length)} 人已在其他未结束的取关任务中，已取消勾选，之后再审核需手动勾选`);
+    if (!chosen.value.length) return;
+  }
   const targets = chosenIds();
   const guard = captureSubmission({
     ids: targets, account: owner,
     scope: () => JSON.stringify([judging.value, scanJob.value?.id, filter.value]),
     read: async () => {
       // 原因标签只筛选展示；取关对象是整次扫描中已选的人。
-      const [items, following] = await Promise.all([
-        scan.fetchDetail(), readPages(offset => api.users({ account: owner, kind: 'following', offset, limit: BULK })),
+      const [items, following, others] = await Promise.all([
+        scan.fetchDetail(), readPages(offset => api.users({ account: owner, kind: 'following', offset, limit: BULK })), inOtherJobs(),
       ]);
       if (!items || !following) return null;
       const retained = keptIds(owner, job.id);
-      return scanHits(items.values(), new Map(following.map(u => [u.sec_uid, u])), job, owner).filter(u => !retained.has(u.sec_uid));
+      return scanHits(items.values(), new Map(following.map(u => [u.sec_uid, u])), job, owner).filter(u => !retained.has(u.sec_uid) && !others.has(u.sec_uid));
     },
   });
   const facts = [['人数', `${formatNumber(targets.length)} 人`]];
@@ -678,6 +694,7 @@ onBeforeUnmount(offOpen);
     :select-all="selectAll"
     @retry="reload"
   >
+    <template #tools><UiButton :icon="History" @click="$router.push('/clean/history')">清理记录</UiButton></template>
     <div class="clean" :class="layout">
       <div class="field">
         <ScanMatrix
@@ -724,13 +741,13 @@ onBeforeUnmount(offOpen);
           />
 
           <div v-else-if="stage === 'scan'">
-            <CleanWaiting v-if="waiting" :job="scanJob" :read="people.length" :sync="followingSync" @now="scanNow" @back="leaveWaiting" @direct="changeDirect" />
-            <CleanScan v-else :job="scanJob" :hits="hits" :processed="processed" :unknown="unknown.length" @direct="changeDirect" />
+            <CleanWaiting v-if="waiting" :job="scanJob" :read="people.length" :sync="followingSync" :changing="changing" @now="scanNow" @back="leaveWaiting" @direct="changeDirect" />
+            <CleanScan v-else :job="scanJob" :hits="hits" :processed="processed" :unknown="unknown.length" :changing="changing" @direct="changeDirect" />
           </div>
 
           <div v-else-if="stage === 'run'">
             <StateView v-if="run.error.value" compact kind="error" :message="run.error.value" @action="run.reload()" />
-            <CleanRun v-else :job="runJob" :rows="runRows" :settings="settings" :refollow="refollowJob" @close="closeRun" />
+            <CleanRun v-else :job="runJob" :rows="runRows" :settings="settings" :refollows="refollowJobs" @close="closeRun" />
           </div>
 
           <div v-else class="result">

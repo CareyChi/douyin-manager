@@ -1,6 +1,6 @@
 <script setup>
 // 清理关注的点阵：每个关注的人固定占一格；命中时只有这一个点沿弧线飞到“命中”一侧，其余不动。
-import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import AnimatedNumber from './AnimatedNumber.vue';
 import { easeInOut, reducedMotion } from '../motion.js';
 import { theme } from '../stores.js';
@@ -20,11 +20,15 @@ const props = defineProps({
   gone: { type: Set, default: () => new Set() },
   /** 是否分出命中区 */
   gather: Boolean,
+  /** 回看是静态快照：固定左右分区，直接缓存终态，不逐帧播放千人入场。 */
+  snapshot: Boolean,
   pickedLabel: { type: String, default: '命中' },
   restLabel: { type: String, default: '关注' },
   /** 悬停或列表里指向的点 */
   hot: String,
   describe: { type: Function, default: () => '' },
+  /** (id) => 能否打开；不传时都可打开 */
+  canOpen: { type: Function, default: () => true },
 });
 const emit = defineEmits(['dot']);
 
@@ -40,6 +44,8 @@ const tip = shallowRef(null);
 const zones = shallowRef([]);
 /** 键盘选中点的说明，读屏朗读用 */
 const spoken = ref('');
+/** 全部可打开时提示写在点阵上，否则只跟着可打开的点朗读 */
+const allOpen = computed(() => props.ids.every((id) => props.canOpen(id)));
 
 const nodes = new Map();
 let ctx;
@@ -72,7 +78,7 @@ function fit(n, w, h, max) {
 function regions() {
   const { width: w, height: h } = size;
   if (!props.gather) return { home: { x: 0, y: 0, w, h: h - LABEL } };
-  if (w >= 600) {
+  if (w >= 600 || props.snapshot) {
     const side = Math.round(Math.min(300, w * 0.27));
     return { cluster: { x: 0, y: 0, w: side, h: h - LABEL }, home: { x: side + GAP, y: 0, w: w - side - GAP, h: h - LABEL }, side: true };
   }
@@ -84,7 +90,7 @@ function layout() {
   if (!size.width) return;
   const { home, cluster, side } = regions();
   const now = performance.now();
-  const instant = reducedMotion();
+  const instant = props.snapshot || reducedMotion();
   const n = props.ids.length;
   const grid = fit(n, home.w, home.h, 22);
   pitch = grid.p;
@@ -100,8 +106,16 @@ function layout() {
   if (cluster) {
     let p = 18;
     const room = () => Math.max(1, Math.floor((cluster.w * (side ? 0.86 : 1)) / p));
-    while (Math.ceil(slot.size / room()) * p > cluster.h && p > 3) p -= 0.5;
-    const cols = room();
+    let cols;
+    if (props.snapshot) {
+      // 极端快照可能几乎全命中；按实际点数缩小间距，不能让早期行溢出画布。
+      const width = Math.max(1, cluster.w * 0.86), height = Math.max(1, bottom - cluster.y);
+      cols = Math.max(1, Math.ceil(Math.sqrt(slot.size * width / height)));
+      p = Math.min(p, width / cols, height / Math.max(1, Math.ceil(slot.size / cols)));
+    } else {
+      while (Math.ceil(slot.size / room()) * p > cluster.h && p > 3) p -= 0.5;
+      cols = room();
+    }
     box = { p, cols, left: cluster.x + (cluster.w - cols * p) / 2, base: side ? bottom : cluster.y + cluster.h };
   }
 
@@ -204,8 +218,11 @@ function styleOf(node) {
   return 'soft';
 }
 
+const HOLLOW = new Set(['protected', 'off', 'failed']);
+
 /** 用同一样式画出一组圆。不用 Path2D：上万个点逐帧新建时，浏览器回收不及会耗尽内存 */
 function paint(g, style, circles) {
+  if (HOLLOW.has(style)) return hollow(g, style, circles);
   g.beginPath();
   for (const [x, y, r] of circles) {
     g.moveTo(x + r, y);
@@ -220,14 +237,32 @@ function paint(g, style, circles) {
     g.strokeStyle = colors.ring;
     g.lineWidth = Math.max(0.75, pitch * 0.09);
     g.stroke();
-  } else {
-    g.strokeStyle = colors[style === 'failed' ? 'danger' : 'soft'];
-    g.lineWidth = Math.max(1, pitch * 0.12);
-    g.stroke();
   }
 }
 
-const inset = (style, r) => (style === 'protected' || style === 'off' || style === 'failed' ? Math.max(0, r - Math.max(1, pitch * 0.12) / 2) : r);
+/** 空心圆：线宽算在半径内。半径不超过线宽时本就没有空心，直接画实心点并保证看得见 */
+function hollow(g, style, circles) {
+  const color = colors[style === 'failed' ? 'danger' : 'soft'];
+  const width = Math.max(1, pitch * 0.12);
+  g.beginPath();
+  for (const [x, y, r] of circles) {
+    if (r <= width) continue;
+    g.moveTo(x + r - width / 2, y);
+    g.arc(x, y, r - width / 2, 0, TAU);
+  }
+  g.strokeStyle = color;
+  g.lineWidth = width;
+  g.stroke();
+  g.beginPath();
+  for (const [x, y, r] of circles) {
+    if (r > width) continue;
+    const dot = Math.max(0.75, r);
+    g.moveTo(x + dot, y);
+    g.arc(x, y, dot, 0, TAU);
+  }
+  g.fillStyle = color;
+  g.fill();
+}
 
 /** 画出静止（moving 为假）或过渡中的点 */
 function plot(g, moving) {
@@ -237,13 +272,13 @@ function plot(g, moving) {
     const style = styleOf(n);
     if (n.a >= 0.99 && (n.l <= 0.01 || n.l >= 0.99)) {
       const key = n.l >= 0.99 ? 'mark' : style;
-      (batch[key] ??= []).push([n.x, n.y, key === 'mark' ? n.r * 1.2 : inset(key, n.r)]);
+      (batch[key] ??= []).push([n.x, n.y, key === 'mark' ? n.r * 1.2 : n.r]);
       continue;
     }
     // 半透明的点单独画
     if (n.l < 0.99) {
       g.globalAlpha = n.a;
-      paint(g, style, [[n.x, n.y, inset(style, n.r)]]);
+      paint(g, style, [[n.x, n.y, n.r]]);
     }
     if (n.l > 0.01) {
       g.globalAlpha = n.a * n.l;
@@ -266,6 +301,8 @@ function drawBase() {
 }
 
 function draw(now = performance.now()) {
+  // 带焦点离开页面时，失焦事件晚于卸载
+  if (!canvas.value) return false;
   if (stale) drawBase();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.value.width, canvas.value.height);
@@ -359,7 +396,8 @@ function point(node) {
   cursor = node.id;
   hovered = null;
   setHover(node, node.to);
-  spoken.value = props.describe(node.id);
+  const hint = !allOpen.value && props.canOpen(node.id) ? '，回车查看' : '';
+  spoken.value = props.describe(node.id) + hint;
 }
 
 function onFocus() {
@@ -384,7 +422,7 @@ function onKeydown(event) {
   const now = list[at];
   let next;
   if (event.key === 'Enter' || event.key === ' ') {
-    if (now) emit('dot', now.id);
+    if (now && props.canOpen(now.id)) emit('dot', now.id);
   } else if (event.key === 'ArrowLeft') next = list[Math.max(0, at - 1)];
   else if (event.key === 'ArrowRight') next = list[Math.min(list.length - 1, at + 1)];
   else if (event.key === 'Home') next = list[0];
@@ -402,12 +440,12 @@ function onKeydown(event) {
 function onMove(event) {
   const node = nodeAt(event);
   setHover(node);
-  canvas.value.style.cursor = node ? 'pointer' : 'default';
+  canvas.value.style.cursor = node && props.canOpen(node.id) ? 'pointer' : 'default';
 }
 
 function click(event) {
   const node = nodeAt(event);
-  if (node) emit('dot', node.id);
+  if (node && props.canOpen(node.id)) emit('dot', node.id);
 }
 
 // ---- 生命周期 ----
@@ -442,7 +480,7 @@ onBeforeUnmount(() => {
       ref="canvas"
       tabindex="0"
       role="application"
-      :aria-label="`关注点阵：${zones.map((z) => `${z.label} ${z.count}`).join('，')}。方向键选择，回车查看`"
+      :aria-label="`关注点阵：${zones.map((z) => `${z.label} ${z.count}`).join('，')}。方向键选择${allOpen ? '，回车查看' : ''}`"
       @mousemove="onMove"
       @mouseleave="setHover(null)"
       @click="click"

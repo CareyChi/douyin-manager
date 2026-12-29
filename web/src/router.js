@@ -11,6 +11,8 @@ export const router = createRouter({
     { path: '/following', component: () => import('./pages/Following.vue') },
     { path: '/followers', component: () => import('./pages/Followers.vue') },
     { path: '/clean', component: () => import('./pages/Clean.vue') },
+    { path: '/clean/history', component: () => import('./pages/CleanHistory.vue'), meta: { section: '/clean' } },
+    { path: '/clean/history/:id', component: () => import('./pages/CleanHistory.vue'), meta: { section: '/clean' } },
     { path: '/jobs', component: () => import('./pages/Jobs.vue') },
     { path: '/settings', component: () => import('./pages/Settings.vue') },
     { path: '/:rest(.*)*', redirect: '/' },

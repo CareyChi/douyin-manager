@@ -14,6 +14,8 @@ import { formatDuration, formatNumber } from '../format.js';
 import { isJobConnected, syncProgress } from './jobUtils.js';
 
 const props = defineProps({
+  /** 正在保存“直接取关”的改动 */
+  changing: Boolean,
   job: { type: Object, required: true },
   /** 命中用户，按发现顺序，含 reasons */
   hits: { type: Array, required: true },
@@ -100,7 +102,7 @@ const resumeIn = computed(() => {
       <UiButton variant="ghost" :icon="X" @click="cancel">取消扫描</UiButton>
     </div>
 
-    <UiSwitch class="direct" :model-value="Boolean(job.params.autoUnfollow)" @update:model-value="$emit('direct', $event)">扫描完直接取关<span class="aux">（不审核）</span></UiSwitch>
+    <UiSwitch class="direct" :disabled="changing" :model-value="Boolean(job.params.autoUnfollow)" @update:model-value="$emit('direct', $event)">扫描完直接取关<span class="aux">（不审核）</span></UiSwitch>
 
     <TransitionGroup tag="ul" name="list" class="feed">
       <li v-for="u in latest" :key="u.sec_uid">

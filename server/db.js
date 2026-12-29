@@ -41,6 +41,12 @@ CREATE INDEX IF NOT EXISTS ix_whitelist_identity ON whitelist(sec_uid);
 CREATE INDEX IF NOT EXISTS ix_ir_pos ON item_rel(account_id, kind, pos);
 CREATE INDEX IF NOT EXISTS ix_jobitem_status ON job_items(job_id,status);
 CREATE INDEX IF NOT EXISTS ix_jobs_account ON jobs(account_id, created_at);
+CREATE INDEX IF NOT EXISTS ix_cleanup_marks ON job_items(job_id,status,json_extract(snapshot,'$.status'),target_id);
+CREATE TABLE IF NOT EXISTS cleanups(id TEXT PRIMARY KEY NOT NULL, record TEXT NOT NULL, summary TEXT NOT NULL, imported_at INTEGER NOT NULL);
+-- 只索引导入快照的命中者；不把导入资料混入已核实的 users 或关注关系。
+CREATE TABLE IF NOT EXISTS cleanup_hits(cleanup_id TEXT NOT NULL REFERENCES cleanups(id) ON DELETE CASCADE, sec_uid TEXT NOT NULL, outcome TEXT NOT NULL, PRIMARY KEY(cleanup_id,sec_uid));
+-- 独立于导入副本，删除、重导同一记录不能恢复用户手动移出的白名单；随本机账号删除，重新添加后能再次合并。
+CREATE TABLE IF NOT EXISTS cleanup_merges(id TEXT NOT NULL, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, PRIMARY KEY(id,account_id));
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL);
 `;
 const keys = { accounts:['id'], users:['sec_uid'], items:['aweme_id'], user_rel:['account_id','kind','sec_uid'],

@@ -241,7 +241,7 @@ export function registerClean(queue) {
             const subject=yes(user.canceled)||yes(user.banned)?{...user,aweme_count:null,last_post_at:null}:user;
             const evidence=evaluate(subject,config,now), reasons=evidence.map(e=>e.reason);
             batch.set(k,{status:'done',snapshot:{status:reasons.length?'hit':'clear',
-              user:{sec_uid:k,nickname:user.nickname,avatar:user.avatar,signature:user.signature,last_post_at:user.last_post_at},reasons,evidence}});
+              user:{sec_uid:k,uid:user.uid??null,mutual:user.mutual??null,nickname:user.nickname,avatar:user.avatar,signature:user.signature,last_post_at:user.last_post_at},reasons,evidence}});
           }
         });
         batches.set(ctx,batch);

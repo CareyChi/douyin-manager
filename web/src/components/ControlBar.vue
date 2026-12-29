@@ -238,8 +238,8 @@ watch(
         <nav aria-label="页面">
           <template v-for="(group, i) in NAV" :key="i">
             <span v-if="i" class="sep" aria-hidden="true" />
-            <RouterLink v-for="item in group" :key="item.to" :to="item.to" class="link">
-              <span class="swipe" :class="{ 'is-on': route.path === item.to }">{{ item.label }}</span>
+            <RouterLink v-for="item in group" :key="item.to" :to="item.to" class="link" :aria-current="route.path === item.to ? 'page' : route.meta.section === item.to ? 'location' : undefined">
+              <span class="swipe" :class="{ 'is-on': (route.meta.section ?? route.path) === item.to }">{{ item.label }}</span>
             </RouterLink>
           </template>
         </nav>
@@ -386,11 +386,11 @@ nav {
 .link:hover {
   color: var(--text);
 }
-.link[aria-current='page'] {
+.link[aria-current] {
   color: var(--text);
   font-weight: 800;
 }
-.link[aria-current='page'] span {
+.link[aria-current] span {
   color: var(--on-mark);
 }
 .sep {

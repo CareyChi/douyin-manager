@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { openDb } from './db.js';
 import { createQueue } from './jobs.js';
 import { registerSync } from './sync.js';
+import { listCleanups, cleanupDetail, exportCleanups, importCleanups, deleteCleanup, startCleanupUnfollow, startCleanupRefollow } from './cleanups.js';
 import { registerClean } from './clean.js';
 import { registerWrites } from './douyin.js';
 
@@ -17,18 +18,21 @@ const DIST=path.resolve(import.meta.dirname,'../dist');
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon','.woff2':'font/woff2'};
 const clients=new Set();
 const defaults={theme:'system',keywords:[],browser_path:'',
-  writeMinSeconds:3,writeMaxSeconds:6,writeBatchSize:0,writeBatchRestSeconds:0,writeDailyLimit:0,
-  readPageMinSeconds:1.5,readPageMaxSeconds:3.5,readDetailMinSeconds:1.5,readDetailMaxSeconds:3.5,readRestEvery:0,readRestSeconds:900};
+  writeMinSeconds:2.5,writeMaxSeconds:4.5,writeBatchSize:0,writeBatchRestSeconds:0,writeDailyLimit:0,
+  readPageMinSeconds:1.5,readPageMaxSeconds:3,readDetailMinSeconds:1.5,readDetailMaxSeconds:3,readRestEvery:0,readRestSeconds:900};
 export function emit(type,data){
   if(!['account','job','job-item','scan-hit'].includes(type)) throw Error('未知事件');
   const line='event: '+type+'\ndata: '+JSON.stringify(data)+'\n\n';
-  for(const res of clients){if(res.destroyed||res.writableLength>1024*1024){clients.delete(res);res.destroy();}else res.write(line);}
+  for(const res of clients){if(res.destroyed||res.writableEnded||res.writableLength>1024*1024){clients.delete(res);res.destroy();}else res.write(line);}
 }
 function err(status,message,kind){return Object.assign(Error(message),{status,kind});}
 function valid(ok,message='参数无效'){if(!ok) throw err(400,message);}
 const isObj=o=>o!==null&&typeof o==='object'&&!Array.isArray(o);
 const idval=v=>typeof v==='string'&&v.trim().length>0&&v.length<=256;
 const localHosts=p=>['localhost:'+p,'127.0.0.1:'+p];
+const MB=1024*1024;
+// 取关与重新关注一次最多 20,000 人，每个标识最长 256 字（UTF-8 至多 768 字节）。
+const peopleLimit=16*MB;
 export function trusted(req,port,devProxy=false){
   const hosts=[...localHosts(port),...(devProxy?localHosts(5173):[])];
   const {host,origin}=req.headers,site=req.headers['sec-fetch-site'];
@@ -38,10 +42,11 @@ export function trusted(req,port,devProxy=false){
   return true;
 }
 function send(res,code,payload){res.writeHead(code,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(payload));}
-async function bodyOf(req){
+async function bodyOf(req,limit=MB){
   if(!req.headers['content-type']&&!req.headers['transfer-encoding']&&!Number(req.headers['content-length'])) return {};
   if(req.headers['content-type']?.split(';')[0].trim().toLowerCase()!=='application/json') throw err(415,'请求必须使用 JSON');
-  const parts=[];let len=0;for await(const chunk of req){len+=chunk.length;if(len>1024*1024)throw err(413,'请求体过大');parts.push(chunk);}
+  const parts=[];let len=0;for await(const chunk of req){len+=chunk.length;if(len>limit)throw err(413,'请求体过大');parts.push(chunk);}
+  req.bodySize=len;
   let value;try{value=JSON.parse(Buffer.concat(parts).toString('utf8'));}catch{throw err(400,'JSON 格式错误');}
   valid(isObj(value),'请求体必须是对象');return value;
 }
@@ -251,7 +256,30 @@ export async function createApp({demo=false,port=5178,dataDir=process.env.DM_DAT
         if(b.action==='delete')valid(b.confirmCount===1,'请先确认删除数量');
         return ok(queue.create({account:b.account,type:'folder-'+b.action,targets:b.action==='create'?[]:[b.id],params:{name:b.name,secret:b.secret,confirmCount:b.confirmCount}}));
       }
-      if(p==='/api/jobs'&&m==='POST'){const b=await bodyOf(req);account(b.account);valid(typeof b.type==='string'&&Array.isArray(b.targets??[])&&(b.targets??[]).every(idval)&&isObj(b.params??{}));return ok(queue.create(b));}
+      if(p==='/api/cleanups'&&m==='GET')return ok(listCleanups(db,q.account));
+      if(p==='/api/cleanups/export'&&m==='GET'){
+        const file=exportCleanups(db,q.account,q.ids),date=new Date(file.exported_at*1000).toLocaleDateString('sv-SE').replaceAll('-','');
+        res.setHeader('Content-Disposition','attachment; filename="cleanups-'+date+'.json"');
+        return send(res,200,file);
+      }
+      if(p==='/api/cleanups/import'&&m==='POST')return ok(importCleanups(db,await bodyOf(req,64*1024*1024)));
+      r=/^\/api\/cleanups\/([^/]+)$/.exec(p);
+      if(r&&m==='GET')return ok(cleanupDetail(db,r[1]));
+      if(r&&m==='DELETE')return ok(deleteCleanup(db,r[1]));
+      r=/^\/api\/cleanups\/([^/]+)\/unfollow$/.exec(p);
+      if(r&&m==='POST'){
+        const b=await bodyOf(req,peopleLimit);account(b.account);await getSession(b.account);
+        return ok(startCleanupUnfollow(db,queue,r[1],b));
+      }
+      if(p==='/api/jobs'&&m==='POST'){const b=await bodyOf(req,peopleLimit);
+        if(req.bodySize>MB&&!['unfollow','follow'].includes(b.type))throw err(413,'请求体过大');
+        account(b.account);valid(typeof b.type==='string'&&Array.isArray(b.targets??[])&&(b.targets??[]).every(idval)&&isObj(b.params??{}));
+        if(b.type==='unfollow'&&b.params?.scan!=null){
+          await getSession(b.account);
+          return ok(startCleanupUnfollow(db,queue,b.params.scan,{...b,protectMutual:b.params.protectMutual??true}));
+        }
+        if(b.type==='follow'&&b.params?.scan!=null)return ok(startCleanupRefollow(db,queue,b));
+        return ok(queue.create(b));}
       if(p==='/api/jobs'&&m==='GET')return ok(queue.list({...q}).rows);
       r=/^\/api\/jobs\/([^/]+)(?:\/(pause|resume|cancel|retry|skip-cooldown))?$/.exec(p);
       if(r){if(!r[2]&&m==='GET'){const j=queue.get(r[1]);if(!j)throw err(404,'任务不存在');return ok(j);}

@@ -12,6 +12,16 @@ import { formatAgo, formatDate, formatNumber } from '../format.js';
 import { keepSelection, useLeavePin } from '../motion.js';
 
 const props = defineProps({
+  /** 普通回看只选已取关者；历史审核使用独立的可选名单，不更改清理页的保留草稿。 */
+  history: Boolean,
+  canFollow: Boolean,
+  auditing: Boolean,
+  // 审核模式下不可选的原因按 sec_uid 提供；不变更当时的扫描快照。
+  blocked: Map,
+  external: Boolean,
+  outcomes: Object,
+  /** 历史页的执行结果筛选 */
+  outcome: String,
   /** 全部命中用户，含 reasons 与 evidence */
   hits: { type: Array, required: true },
   /** 当前标签下的命中用户 */
@@ -33,7 +43,7 @@ const tabs = computed(() => {
     ...Object.keys(CONDITIONS)
       .filter((key) => props.conditions.includes(key))
       .map((key) => ({ key, label: CONDITIONS[key].short, count: count.get(key) ?? 0 })),
-    ...(props.unknown.length ? [{ key: 'unknown', label: '未能判断', count: props.unknown.length }] : []),
+    ...((props.history || props.unknown.length) ? [{ key: 'unknown', label: '未能判断', count: props.unknown.length }] : []),
   ];
 });
 
@@ -49,7 +59,7 @@ const tablist = ref(null);
 // 窄窗口里只露出一半的标签，选中后整个滚进来
 watch(
   () => props.filter,
-  () => tablist.value.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
+  () => tablist.value?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
   { flush: 'post' },
 );
 async function onTabKey(event) {
@@ -64,13 +74,19 @@ async function onTabKey(event) {
   tablist.value.children[next].focus();
 }
 
+const canSelect = u => props.auditing ? !props.blocked.has(u.sec_uid)
+  : !props.history || (props.canFollow && u.outcome === 'done');
+const selectable = computed(() => props.shown.filter(canSelect));
+const choose = (u, event) => { if (canSelect(u)) selection.click(selectable.value, u, event); };
+const profile = (u) => 'https://www.douyin.com/user/' + encodeURIComponent(u.sec_uid);
 const selected = computed(() => props.hits.filter((u) => selection.has(u.sec_uid)).length);
 const checked = computed(() => props.shown.filter((u) => selection.has(u.sec_uid)).length);
 
 // 分批渲染，名单很长时滚动到底再加
 const limit = ref(60);
+// 只在换筛选时从头分批；静默刷新记录保留已展开的内容和阅读位置。
 watch(
-  () => props.filter,
+  [() => props.filter, () => props.outcome],
   () => (limit.value = 60),
 );
 const visible = computed(() => props.shown.slice(0, limit.value));
@@ -125,8 +141,10 @@ function quotesOf(u, e) {
 const nameTerms = (u) => u.evidence.flatMap((e) => e.quotes ?? []).filter((q) => q.source === 'nickname').flatMap((q) => q.matched);
 const quotesSignature = (u) => u.evidence.some((e) => e.quotes?.some((q) => q.source === 'signature'));
 
-const open = (u, event) => openUser(u, { list: props.shown, from: event.currentTarget });
-const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: props.shown, from: event.currentTarget });
+const open = (u, event, list = props.shown) => {
+  if (!props.external) openUser(u, { list, from: event.currentTarget, readOnly: props.history });
+};
+const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: props.shown, from: event.currentTarget, readOnly: props.history });
 </script>
 
 <template>
@@ -150,7 +168,14 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
 
       <div v-if="filter === 'unknown'" class="bar">
         <span class="aux">这些人没有列入名单</span>
-        <UiButton size="sm" @click="emit('retry')">重新检查</UiButton>
+        <UiButton v-if="!history" size="sm" @click="emit('retry')">重新检查</UiButton>
+      </div>
+      <div v-else-if="history" class="bar">
+        <span class="aux" aria-live="polite">当前 {{ formatNumber(shown.length) }} 人<template v-if="auditing"> · 可取关 {{ formatNumber(selectable.length) }} 人</template><template v-else-if="canFollow"> · 可重新关注 {{ formatNumber(selectable.length) }} 人</template></span>
+        <span v-if="selectable.length" class="buttons">
+          <UiButton variant="ghost" size="sm" :disabled="checked === selectable.length" @click="selection.set(selectable)">{{ auditing ? '全选当前筛选' : '全选当前结果' }}</UiButton>
+          <UiButton variant="ghost" size="sm" :disabled="!checked" @click="selection.set(selectable,false)">全不选</UiButton>
+        </span>
       </div>
       <div v-else class="bar">
         <span aria-live="polite">
@@ -166,9 +191,11 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
 
     <div :key="filter" class="sheet" :class="direction" role="tabpanel">
       <template v-if="filter === 'unknown'">
+        <p v-if="!unknown.length" class="none aux">没有未能判断的人</p>
         <ul class="plain">
           <li v-for="u in unknownVisible" :key="u.sec_uid">
-            <button type="button" class="face" :data-avatar="u.sec_uid" :aria-label="`查看 ${u.nickname}`" @click="openUser(u, { list: unknown, from: $event.currentTarget })">
+            <a v-if="external" class="face" :href="profile(u)" target="_blank" rel="noopener noreferrer" :aria-label="`在抖音打开 ${u.nickname} 的主页`"><UiImage :src="u.avatar" :alt="u.nickname" round /></a>
+            <button v-else type="button" class="face" :data-avatar="u.sec_uid" :aria-label="`查看 ${u.nickname}`" @click="open(u, $event, unknown)">
               <UiImage :src="u.avatar" :alt="u.nickname" round />
             </button>
             <strong class="ellipsis">{{ u.nickname }}</strong>
@@ -180,23 +207,24 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
 
       <template v-else>
         <p v-if="!shown.length" class="none aux">这一类没有人</p>
-        <TransitionGroup tag="ul" name="list" class="rows" @before-leave="pin" @mousedown="keepSelection" @mouseleave="emit('hover', null)">
+        <TransitionGroup tag="ul" name="list" class="rows" :class="{ history }" @before-leave="pin" @mousedown="keepSelection" @mouseleave="emit('hover', null)">
           <li
             v-for="u in visible"
             :key="u.sec_uid"
             class="row"
             :class="{ picked: selection.has(u.sec_uid) }"
             data-pin
-            @click="selection.click(shown, u, $event)"
+            @click="choose(u, $event)"
             @mouseenter="emit('hover', u.sec_uid)"
             @focusin="emit('hover', u.sec_uid)"
           >
             <div class="main">
               <div class="who swipe" :class="{ 'is-on': selection.has(u.sec_uid) }">
-                <button type="button" class="box" role="checkbox" :aria-checked="selection.has(u.sec_uid)" :aria-label="`取关 ${u.nickname}`" @click.stop="selection.click(shown, u, $event)">
+                <button v-if="canSelect(u)" type="button" class="box" role="checkbox" :aria-checked="selection.has(u.sec_uid)" :aria-label="`${history && !auditing ? '重新关注' : '取关'} ${u.nickname}`" @click.stop="choose(u, $event)">
                   <Check v-if="selection.has(u.sec_uid)" :size="14" aria-hidden="true" />
                 </button>
-                <button type="button" class="face" :data-avatar="u.sec_uid" :aria-label="`查看 ${u.nickname}`" @click.stop="open(u, $event)">
+                <a v-if="external" class="face" :href="profile(u)" target="_blank" rel="noopener noreferrer" :aria-label="`在抖音打开 ${u.nickname} 的主页`" @click.stop><UiImage :src="u.avatar" :alt="u.nickname" round /></a>
+                <button v-else type="button" class="face" :data-avatar="u.sec_uid" :aria-label="`查看 ${u.nickname}`" @click.stop="open(u, $event)">
                   <UiImage :src="u.avatar" :alt="u.nickname" round />
                 </button>
                 <span class="name">
@@ -205,6 +233,8 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
                 </span>
               </div>
 
+              <p v-if="history && !(auditing && u.outcome === 'kept' && canSelect(u))" class="history-result"><b>{{ outcomes[u.outcome] }}</b><template v-if="auditing && blocked.get(u.sec_uid) && blocked.get(u.sec_uid) !== outcomes[u.outcome]"> · {{ blocked.get(u.sec_uid) }}</template><template v-if="u.message"> · {{ u.message }}</template></p>
+              <p v-if="history && !u.evidence.length && u.reasons.length" class="bio">{{ u.reasons.join('、') }}</p>
               <dl class="evidence">
                 <div v-for="e in u.evidence" :key="e.code" class="line">
                   <dt><span class="tag">{{ CONDITIONS[e.code].short }}</span></dt>
@@ -215,12 +245,12 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
                       <button v-if="q.long" type="button" class="more" :aria-expanded="q.open" @click.stop="toggle(q.key)">{{ q.open ? '收起' : '展开' }}</button>
                     </p>
                   </dd>
-                  <dd v-else-if="e.code === 'inactive'">
+                  <dd v-else-if="e.code === 'inactive' && e.last_post">
                     <component
-                      :is="e.last_post.aweme_id ? 'button' : 'span'"
-                      :type="e.last_post.aweme_id ? 'button' : undefined"
+                      :is="e.last_post.aweme_id && !external ? 'button' : 'span'"
+                      :type="e.last_post.aweme_id && !external ? 'button' : undefined"
                       class="work"
-                      @click.stop="e.last_post.aweme_id && openWork(u, e.last_post.aweme_id, $event)"
+                      @click.stop="e.last_post.aweme_id && !external && openWork(u, e.last_post.aweme_id, $event)"
                     >
                       <UiImage v-if="e.last_post.cover" class="cover" :src="e.last_post.cover" alt="" />
                       <span>最后一个作品：{{ formatDate(e.last_post.created_at) }}（{{ formatNumber(e.days) }} 天前）<template v-if="e.last_post.aweme_id">《{{ e.last_post.title || '无标题' }}》</template></span>
@@ -234,7 +264,7 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
               </dl>
               <p v-if="u.signature && !quotesSignature(u)" class="bio ellipsis" :title="u.signature">简介：{{ u.signature }}</p>
             </div>
-            <button type="button" class="white" :aria-label="`把 ${u.nickname} 加入白名单`" title="加入白名单" @click.stop="emit('whitelist', [u.sec_uid])">
+            <button v-if="!history" type="button" class="white" :aria-label="`把 ${u.nickname} 加入白名单`" title="加入白名单" @click.stop="emit('whitelist', [u.sec_uid])">
               <ShieldCheck :size="16" aria-hidden="true" />
             </button>
           </li>
@@ -340,6 +370,10 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
 .main {
   min-width: 0;
 }
+.history .row { grid-template-columns: minmax(0, 1fr); cursor: auto; }
+.history .row:has(.box) { cursor: pointer; }
+.history-result { margin-block: var(--s1); overflow-wrap: anywhere; color: var(--text-2); }
+.history-result b { color: var(--text); }
 .row:hover {
   background: var(--hover);
 }
@@ -388,6 +422,7 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
 }
 /* 依据与昵称左缘对齐：内边距、勾选框、头像与两个间距 */
 .evidence,
+.history-result,
 .bio {
   margin: var(--s1) 0 0;
   padding-left: calc(var(--s2) + 18px + 40px + 2 * var(--s3));
@@ -485,6 +520,7 @@ button.work:hover {
 }
 @media (max-width: 1180px) {
   .evidence,
+  .history-result,
   .bio {
     padding-left: var(--s2);
   }

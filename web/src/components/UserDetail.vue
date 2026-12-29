@@ -14,6 +14,7 @@ import { accounts, attempt, confirm, confirmRevision, connectAccount, dataInvali
 import { formatAgo, formatShort } from '../format.js';
 
 const props = defineProps({
+  readOnly: Boolean,
   /** 列表里的用户对象，至少有 sec_uid、nickname、avatar */
   user: { type: Object, required: true },
   /** 详情所属账号，读写都用它；由外层随账号重建本组件 */
@@ -68,7 +69,7 @@ const tags = computed(() => {
 
 // ---- 审核中：取关还是保留 ----
 
-const reasons = computed(() => (review.active && review.account === props.account ? review.reasons.get(props.user.sec_uid) : null));
+const reasons = computed(() => (!props.readOnly && review.active && review.account === props.account ? review.reasons.get(props.user.sec_uid) : null));
 // 简介里的命中片段随每个人不同
 const terms = computed(() => {
   if (!reasons.value) return [];
@@ -112,6 +113,7 @@ watch([() => dataInvalidation(props.account, 'following', 'follower'), ownerExis
 }, { flush: 'sync' });
 watch(confirmRevision, abandon, { flush: 'sync' });
 async function toggleWhitelist() {
+  if (props.readOnly) return;
   listing.value = true;
   const enabled = !listed.value;
   await attempt(() => setWhitelisted(props.account, [props.user.sec_uid], enabled), enabled ? '已加入白名单' : '已移出白名单');
@@ -127,7 +129,7 @@ const acting = computed(() => submitting.value || ['queued', 'running', 'paused'
 watch([jobId, jobStatus], ([, status]) => ['done', 'failed', 'canceled'].includes(status) && load());
 
 async function changeFollow(type) {
-  if (!ownerExists.value || acting.value || (type === 'unfollow' ? listed.value || ![1, 2].includes(follow.value) : follow.value !== 0)) return;
+  if (props.readOnly || !ownerExists.value || acting.value || (type === 'unfollow' ? listed.value || ![1, 2].includes(follow.value) : follow.value !== 0)) return;
   submitting.value = true;
   const target = info.value;
   const account = props.account;
@@ -234,12 +236,12 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="actions">
-        <template v-if="!reasons">
+        <template v-if="!readOnly && !reasons">
           <UiButton v-if="follow === 1 || follow === 2" variant="danger-soft" :icon="UserMinus" :loading="acting" :disabled="listed" :title="listed ? '白名单保护中' : undefined" @click="changeFollow('unfollow')">取关</UiButton>
           <UiButton v-else-if="follow === 0 && !canceled && !banned" variant="solid" :icon="UserPlus" :loading="acting" @click="changeFollow('follow')">{{ info.follower_status === 1 ? '回关' : '关注' }}</UiButton>
           <UiButton v-else-if="follow === 4" disabled>已申请关注</UiButton>
         </template>
-        <UiButton :icon="listed ? ShieldOff : ShieldCheck" :loading="listing" @click="toggleWhitelist">{{ listed ? '移出白名单' : '加入白名单' }}</UiButton>
+        <UiButton v-if="!readOnly" :icon="listed ? ShieldOff : ShieldCheck" :loading="listing" @click="toggleWhitelist">{{ listed ? '移出白名单' : '加入白名单' }}</UiButton>
         <a class="out" :href="`https://www.douyin.com/user/${encodeURIComponent(user.sec_uid)}`" target="_blank" rel="noopener noreferrer">
           <ExternalLink :size="16" aria-hidden="true" />在抖音打开
         </a>

@@ -3,6 +3,7 @@
 // 地址栏加 ?mock=empty | error | login | captcha | noaccount | slow | closed 查看各种状态。
 
 import { judge, wordFinder } from '../../../server/stance.js';
+import { demoHistory, mockHistory } from './history.js';
 import { DAY, makeItems, makeUsers, mockAvatar, mockCover, random, userTitles } from './data.js';
 
 const scenario = new URLSearchParams(location.search).get('mock') ?? '';
@@ -10,6 +11,9 @@ const now = Math.floor(Date.now() / 1000);
 const PAGE = 60;
 
 const following = makeUsers(1620, now);
+// 独立模拟平台关系：空本地列表不表示账号在远端没有关注。仅使用内置合成资料。
+const remoteProfiles = new Map(following.map(u => [u.sec_uid, { ...u }]));
+const remoteFollowing = new Map([['mock-self', new Set(remoteProfiles.keys())]]);
 const followers = [...following.filter((u) => u.mutual), ...makeUsers(1900, now).slice(1620)];
 const items = {
   work: makeItems(9000000, 86, now, { own: true, spanDays: 300 }),
@@ -43,15 +47,15 @@ const settings = {
   theme: localStorage.getItem('theme') ?? 'system',
   keywords: [],
   browser_path: '',
-  writeMinSeconds: 3,
-  writeMaxSeconds: 6,
+  writeMinSeconds: 2.5,
+  writeMaxSeconds: 4.5,
   writeBatchSize: 0,
   writeBatchRestSeconds: 0,
   writeDailyLimit: 0,
   readPageMinSeconds: 1.5,
-  readPageMaxSeconds: 3.5,
+  readPageMaxSeconds: 3,
   readDetailMinSeconds: 1.5,
-  readDetailMaxSeconds: 3.5,
+  readDetailMaxSeconds: 3,
   readRestEvery: 0,
   readRestSeconds: 900,
 };
@@ -202,6 +206,8 @@ const matchers = new WeakMap();
 let jobSeq = 0;
 const FINAL = ['done', 'failed', 'canceled'];
 const UNKNOWN = '执行结果未知';
+const historySeeds = scenario === 'empty' || scenario === 'noaccount' ? [] : demoHistory(following, now, profiles);
+const history = mockHistory({ accounts, jobs, seeds: historySeeds, conditions: Object.keys(REASONS), HttpError, createJob, protectedUsers, profiles });
 const publicJob = ({ items: rows, ...job }) => {
   delete job.timer;
   return { ...job, retryable: rows.filter((i) => i.status === 'failed' && i.retryable).length };
@@ -246,6 +252,19 @@ const without = (list, key, id) => {
 
 /** 返回字符串表示该条失败 */
 function apply(job, target) {
+  if (job.type === 'unfollow') {
+    const owner = accounts.find(a => a.id === job.account_id);
+    remoteFollowing.get(owner?.sec_uid)?.delete(target);
+  }
+  if (job.type === 'follow') {
+    const owner = accounts.find(a => a.id === job.account_id), user = profiles.get(target) ?? remoteProfiles.get(target);
+    if (user?.uid && owner?.sec_uid) {
+      if (!remoteFollowing.has(owner.sec_uid)) remoteFollowing.set(owner.sec_uid, new Set());
+      remoteProfiles.set(target, { ...user });
+      remoteFollowing.get(owner.sec_uid).add(target);
+      if (!profiles.has(target)) profiles.set(target, { ...user });
+    }
+  }
   if (job.type === 'folder-create') {
     folders.push({ account_id: job.account_id, id: String(folders.length + 10), name: job.params.name, count: 0, secret: job.params.secret ?? 0 });
     return;
@@ -256,9 +275,9 @@ function apply(job, target) {
     case 'unfollow':
       return without(following, 'sec_uid', target);
     case 'follow': {
-      const user = followers.find((u) => u.sec_uid === target);
+      const user = profiles.get(target);
       if (user && !following.includes(user)) following.unshift(user);
-      if (user) user.mutual = true;
+      if (user) user.mutual = followers.some(u => u.sec_uid === target);
       return;
     }
     case 'remove-follower':
@@ -327,12 +346,28 @@ function step(job) {
   const batch = job.items.filter((i) => i.status === 'pending').slice(0, job.type === 'scan' ? 5 : 1);
   for (const item of batch) {
     const index = job.items.indexOf(item);
-    let skipped = null;
+    let skipped = null, error = null;
     if (job.type === 'unfollow') {
-      if (protectedUsers.get(job.account_id)?.has(item.target_id)) skipped = '白名单保护';
-      else if (job.account_id === 'mock-1' && job.params.protectMutual !== false && profiles.get(item.target_id)?.mutual) skipped = '互相关注保护';
+      const key = item.target_id, owner = accounts.find(a => a.id === job.account_id);
+      const local = job.account_id === 'mock-1' ? following.find(u => u.sec_uid === key) : null;
+      const imported = history.importedHit(job.params.scan, job.account_id, key);
+      const target = local ?? remoteProfiles.get(key) ?? profiles.get(key);
+      if (protectedUsers.get(job.account_id)?.has(key)) skipped = '白名单保护';
+      else if (!local && !imported) skipped = '不在此账号的已同步关注列表';
+      else if (target?.canceled || target?.banned) {
+        // 被封禁/注销时不能只相信可编辑文件中的 uid，模拟同一安全规则。
+        const mutual = local ? local.mutual : imported?.mutual;
+        if (job.params.protectMutual !== false && mutual === true) skipped = '互相关注保护';
+        else if (job.params.protectMutual !== false && mutual !== false) error = '无法核对互关保护';
+        else if (!local && (!imported?.uid || profiles.get(key)?.uid !== imported.uid)) error = '无法独立核对导入记录中的用户标识，未取关';
+        else if (!target.uid) error = '本地没有该账号的标识，请重新同步关注';
+      } else if (!target?.uid) error = '未能安全核对目标身份';
+      else if (!remoteFollowing.get(owner?.sec_uid)?.has(key)) skipped = '已不在关注列表';
+      else if (job.params.protectMutual !== false && target.mutual) skipped = '互相关注保护';
+      else if (job.params.protectMutual !== false && target.mutual == null) error = '无法核对互关保护';
+      if (!error && !skipped && target) item.snapshot = { sec_uid: key, uid: target.uid, nickname: target.nickname, avatar: target.avatar };
     }
-    let error = !skipped && job.type !== 'scan' && job.type !== 'sync' && index % 23 === 22 && !item.retried ? '平台未确认操作成功' : null;
+    if (!error && !skipped && job.type !== 'scan' && job.type !== 'sync' && index % 23 === 22 && !item.retried) error = '平台未确认操作成功';
     if (!error && !skipped && job.type !== 'scan') error = apply(job, item.target_id) ?? null;
     item.status = error ? 'failed' : skipped ? 'skipped' : 'done';
     item.message = error ?? skipped;
@@ -346,7 +381,8 @@ function step(job) {
         const rules = matchers.get(job);
         const evidence = user ? reasonsOf(user, job.params, rules).map((code) => evidenceOf(user, job.params, code, rules)) : [];
         const reasons = evidence.map((e) => e.reason);
-        item.snapshot = { status: reasons.length ? 'hit' : 'clear', sec_uid: item.target_id, user, reasons, evidence };
+        const protectedUser = user && (user.whitelisted || (job.params.protectMutual !== false && user.mutual));
+        item.snapshot = { status: protectedUser ? 'protected' : reasons.length ? 'hit' : 'clear', sec_uid: item.target_id, user: user && { ...user }, reasons, evidence };
         if (reasons.length) {
           const { sec_uid, nickname, avatar, signature, last_post_at } = user;
           emit('scan-hit', { status: 'hit', user: { sec_uid, nickname, avatar, signature, last_post_at }, reasons, evidence, job_id: job.id, account_id: job.account_id, target_id: sec_uid });
@@ -366,6 +402,22 @@ function step(job) {
     }
   }
   pushJob(job);
+  if (job.type === 'scan' && FINAL.includes(job.status) && job.params.autoUnfollow) autoUnfollow(job);
+}
+
+/** 扫描完直接取关，与后端 scan 的 finish 一致；重试后再次结束只补新命中的 */
+function autoUnfollow(scan) {
+  const protectMutual = scan.params.protectMutual !== false;
+  const taken = new Set(jobs.filter((j) => j.account_id === scan.account_id && j.type === 'unfollow' && j.params.scan === scan.id).flatMap((j) => j.items.map((i) => i.target_id)));
+  const kept = protectedUsers.get(scan.account_id);
+  const targets = scan.items
+    .filter((i) => i.status === 'done' && i.snapshot?.status === 'hit' && !taken.has(i.target_id))
+    .map((i) => i.target_id)
+    .filter((id) => {
+      const user = following.find((u) => u.sec_uid === id);
+      return user && !kept?.has(id) && !(protectMutual && user.mutual);
+    });
+  if (targets.length) createJob({ account: scan.account_id, type: 'unfollow', targets, params: { protectMutual, scan: scan.id } });
 }
 
 function createJob({ account, type, targets = [], params = {} }) {
@@ -527,6 +579,7 @@ function handle(method, path, q, body) {
     return found;
   };
   let m;
+  if (path === '/api/cleanups' || path.startsWith('/api/cleanups/')) return history(method, path, q, body);
   if (path === '/api/health') return { ok: true, app: 'douyin-manager', demo: true };
   if (path === '/api/accounts') {
     if (method === 'GET') return accounts.map(showAccount);
@@ -565,6 +618,7 @@ function handle(method, path, q, body) {
         recoveryTimers.set(account.id, setTimeout(() => {
           recoveryTimers.delete(account.id);
           account.connected = true;
+          if (!account.sec_uid) Object.assign(account, { sec_uid: accounts.some(a => a.sec_uid === 'mock-self') ? 'mock-self-' + account.id : 'mock-self', uid: String(Date.now()) });
           if (!account.nickname) account.nickname = '新账号';
           emit('account', showAccount(account));
         }, 1800));
@@ -573,6 +627,7 @@ function handle(method, path, q, body) {
     }
     account.connected = m[2] === 'connect';
     if (account.connected && !account.nickname) Object.assign(account, { nickname: '新账号', avatar: mockAvatar(17) });
+    if (account.connected && !account.sec_uid) Object.assign(account, { sec_uid: accounts.some(a => a.sec_uid === 'mock-self') ? 'mock-self-' + account.id : 'mock-self', uid: String(Date.now()) });
     emit('account', showAccount(account));
     return showAccount(account);
   }
@@ -607,15 +662,17 @@ function handle(method, path, q, body) {
   if ((m = /^\/api\/users\/([^/]+)(\/works)?$/.exec(path))) {
     const account = accountOf(q.account);
     if (!account.connected) throw new HttpError(409, '请先连接账号', 'login');
-    const user = profiles.get(decodeURIComponent(m[1]));
+    const key = decodeURIComponent(m[1]);
+    const user = remoteProfiles.get(key) && !profiles.get(key)?.uid ? remoteProfiles.get(key) : profiles.get(key);
     if (!user) throw new HttpError(404, '账号或内容不存在');
     if (m[2]) {
       const offset = Number(q.cursor ?? 0);
       const { list, total } = worksOf(user, offset);
       return { list, cursor: offset + list.length, hasMore: offset + list.length < total };
     }
-    const mine = account.id === 'mock-1';
-    return { ...user, mutual: mine && user.mutual, whitelisted: protectedUsers.get(account.id)?.has(user.sec_uid) ?? false, follow_status: mine && following.includes(user) ? (user.mutual ? 2 : 1) : 0 };
+    const follows = remoteFollowing.get(account.sec_uid)?.has(user.sec_uid) ?? false;
+    const mutual = account.sec_uid === 'mock-self' && follows && user.mutual;
+    return { ...user, mutual, whitelisted: protectedUsers.get(account.id)?.has(user.sec_uid) ?? false, follow_status: follows ? (mutual ? 2 : 1) : 0 };
   }
   if (path === '/api/whitelist') {
     const account = accountOf(method === 'GET' ? q.account : body.account);
@@ -648,7 +705,7 @@ function handle(method, path, q, body) {
     return rows.slice(offset, offset + limit).map(publicJob);
   }
   if ((m = /^\/api\/jobs\/([^/]+)(?:\/(pause|resume|cancel|retry|skip-cooldown))?$/.exec(path))) {
-    const job = jobs.find((j) => j.id === m[1]);
+    const job = jobs.find((j) => j.id === m[1]) ?? (method === 'GET' && !m[2] && historySeeds.find(j => j.id === m[1]));
     if (!job) throw new HttpError(404, '任务不存在');
     if (method === 'PUT') {
       if (FINAL.includes(job.status)) throw new HttpError(409, '任务已结束，不能再修改');
@@ -678,7 +735,9 @@ export function installMock() {
     await new Promise((r) => setTimeout(r, scenario === 'slow' ? 4000 : 60 + random() * 60));
     try {
       if (url.pathname === '/api/export') return new Response(`\ufeff${csv(q)}`, { headers: { 'Content-Type': 'text/csv; charset=utf-8' } });
+      if (url.pathname === '/api/cleanups/import' && typeof init.body === 'string' && new Blob([init.body]).size > 64 * 1024 * 1024) throw new HttpError(413, '文件超过 64 MB');
       const data = handle(init.method ?? 'GET', url.pathname, q, init.body ? JSON.parse(init.body) : {});
+      if (data instanceof Response) return data;
       // 经 JSON 往返一次，页面拿到的是副本，和真实接口一致
       return Response.json({ data: JSON.parse(JSON.stringify(data)) });
     } catch (e) {

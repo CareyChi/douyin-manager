@@ -7,8 +7,8 @@ const finalStates = new Set(['done','failed','canceled']);
 const localDay = () => new Date().toLocaleDateString('sv-SE');
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const options = {
-  writeMinSeconds:3, writeMaxSeconds:6, writeBatchSize:0, writeBatchRestSeconds:0, writeDailyLimit:0,
-  readPageMinSeconds:1.5, readPageMaxSeconds:3.5, readDetailMinSeconds:1.5, readDetailMaxSeconds:3.5,
+  writeMinSeconds:2.5, writeMaxSeconds:4.5, writeBatchSize:0, writeBatchRestSeconds:0, writeDailyLimit:0,
+  readPageMinSeconds:1.5, readPageMaxSeconds:3, readDetailMinSeconds:1.5, readDetailMaxSeconds:3,
   readRestEvery:0, readRestSeconds:900,
 };
 const publicCols='id,account_id,type,params,status,total,done,failed,created_at,finished_at,message,resume_at,'+
@@ -170,7 +170,10 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
     const retryable=sql("SELECT 1 FROM job_items WHERE job_id=? AND status='failed' AND COALESCE(message,'') NOT LIKE '执行结果未知%' LIMIT 1").get(j.id);
     if(!retryable && (j.prepared || j.status!=='failed')) throw taskError(j.failed?'仅有结果未知的条目，须人工核对后另行创建任务':'没有失败项',409);
     if(j.status==='paused' && sql("SELECT 1 FROM job_items WHERE job_id=? AND status='pending' LIMIT 1").get(id)) throw taskError('请先继续剩余项目，再重试失败项',409);
+    // 没有正常结束的扫描已转为人工审核，重试不能再沿用“直接取关”，否则会取关用户没勾选的人。
+    const unfinished=j.status==='canceled' || !!sql("SELECT 1 FROM job_items WHERE job_id=? AND status='pending' LIMIT 1").get(j.id);
     db.tx(()=>{
+      if(unfinished && j.params.autoUnfollow) sql('UPDATE jobs SET params=? WHERE id=?').run(JSON.stringify({...j.params,autoUnfollow:false}),j.id);
       sql("UPDATE job_items SET status='pending',message=NULL,done_at=NULL WHERE job_id=? AND status='failed' AND COALESCE(message,'') NOT LIKE '执行结果未知%'").run(j.id);
       recount(j.id); setStatus(j.id,'queued');
     });

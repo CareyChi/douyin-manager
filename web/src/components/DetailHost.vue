@@ -115,6 +115,9 @@ watch(
       settle();
       shown.value = null;
       if (hadFocus) (source ?? (opener?.isConnected ? opener : null))?.focus({ preventScroll: true });
+      // 收起后放开名单和可能已卸载的元素
+      detail.list = [];
+      detail.from = opener = null;
     }
   },
 );
@@ -132,7 +135,7 @@ watch(
         <UiButton variant="ghost" :icon="X" label="关闭详情" @click="closeUser" />
       </div>
       <div class="scroll">
-        <UserDetail :key="`${account}/${shown.sec_uid}`" class="swap" :user="shown" :account="account" />
+        <UserDetail :key="`${account}/${shown.sec_uid}`" class="swap" :user="shown" :account="account" :read-only="detail.readOnly" />
       </div>
     </div>
   </aside>

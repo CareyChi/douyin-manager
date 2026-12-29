@@ -184,3 +184,24 @@ test('白名单列表与用户列表字段一致，没有资料的只有标识',
     assert.deepEqual(list.find(u=>u.sec_uid==='only-id'),{sec_uid:'only-id',mutual:null,whitelisted:true});
   }finally{await app.close();}
 });
+
+test('取关与重新关注接受两万人的请求体，其他接口和任务类型仍限 1 MB',async()=>{
+  const app=await createApp({port:5178,demo:true}),{Readable}=await import('node:stream');
+  const post=(url,body)=>new Promise(resolve=>{
+    const text=Buffer.from(JSON.stringify(body));let status;
+    const req=Object.assign(Readable.from([text]),{method:'POST',url,headers:{host:'127.0.0.1:5178','content-type':'application/json','content-length':String(text.length)}});
+    app.server.emit('request',req,{writeHead(code){status=code;},end(v){resolve({status,...JSON.parse(v)});}});
+  });
+  try{
+    // 20,000 个 56 字符的标识约 1.2 MB。账号不存在：能走到账号检查即请求体已被接受。
+    const targets=Array.from({length:20000},(_,i)=>String(i).padStart(56,'x'));
+    for(const [url,type] of [['/api/jobs','unfollow'],['/api/jobs','follow'],['/api/cleanups/x/unfollow','unfollow']]){
+      const r=await post(url,{account:'none',type,targets,params:{},protectMutual:true});
+      assert.equal(r.status,404,url+' '+type);assert.equal(r.error,'账号不存在');
+    }
+    assert.equal((await post('/api/jobs',{account:'demo',type:'sync',targets,params:{}})).status,413);
+    assert.equal((await post('/api/whitelist',{account:'demo',targets,enabled:true})).status,413);
+    assert.equal((await post('/api/jobs',{account:'demo',type:'follow',targets:['demo-u-1'],params:{scan:'missing'}})).status,404);
+    assert.equal(app.db.raw.prepare('SELECT count(*) n FROM jobs').get().n,0);
+  }finally{await app.close();}
+});

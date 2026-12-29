@@ -56,6 +56,17 @@ const post = (path, body) => request('POST', path, { body });
 const seg = encodeURIComponent;
 
 export const api = {
+  cleanups: (account) => get('/api/cleanups', { account }),
+  cleanup: (id) => get(`/api/cleanups/${seg(id)}`),
+  importCleanups: (body) => post('/api/cleanups/import', body),
+  unfollowCleanup: (id, body) => post(`/api/cleanups/${seg(id)}/unfollow`, body),
+  deleteCleanup: (id) => request('DELETE', `/api/cleanups/${seg(id)}`),
+  async exportCleanups(account, id) {
+    const res = await send('GET', '/api/cleanups/export', { query: { account, ids: id } });
+    if (!res.ok) throw await fail(res);
+    const name = res.headers.get('Content-Disposition')?.match(/cleanups-\d{8}\.json/i)?.[0] ?? 'cleanups.json';
+    return { blob: await res.blob(), name };
+  },
   accounts: () => get('/api/accounts'),
   addAccount: (body) => post('/api/accounts', body),
   removeAccount: (id) => request('DELETE', `/api/accounts/${seg(id)}`),

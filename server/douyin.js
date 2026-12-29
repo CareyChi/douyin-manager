@@ -238,6 +238,14 @@ async function runWrite(ctx,type,key) {
   catch(e){if(e?.kind==='protected')return skip(e.message);throw e;}
   finally{ctx.releaseWrite?.();} // 预留了次数但没有发出的，退回
 }
+// 目标是否在同账号导入的这份记录里。只说明用户审核过此人；标识与关系必须来自抖音或本机，文件可能被改过。
+function importedHit(ctx,key) {
+  const scan=ctx.params.scan;
+  if(typeof scan!=='string'||!scan)return false;
+  return !!ctx.db.raw.prepare(`SELECT 1 FROM cleanup_hits h JOIN cleanups c ON c.id=h.cleanup_id
+    JOIN accounts a ON a.id=? AND a.sec_uid=json_extract(c.summary,'$.account.sec_uid') AND a.sec_uid!=''
+    WHERE h.cleanup_id=? AND h.sec_uid=?`).get(ctx.account,scan,key);
+}
 async function performWrite(ctx,type,key) {
   const {account:a,db,params:p}=ctx;
   const s=await ctx.session();
@@ -259,8 +267,12 @@ async function performWrite(ctx,type,key) {
   // 等待许可不提前占用预算；身份、目标核验完成后同步预留并立即发送。
   // 等待期间修改节奏设置时，预留可能失败；整个核验重新执行。
   for (;;) {
+    let imported=false;
     if(type==='unfollow'){
-      if(!db.user_rel.get(a,'following',key))return skip('不在此账号的已同步关注列表');
+      if(!db.user_rel.get(a,'following',key)){
+        imported=importedHit(ctx,key);
+        if(!imported)return skip('不在此账号的已同步关注列表');
+      }
       const reason=protect();if(reason)return skip(reason);
     }
     if(type==='remove-follower'&&!db.user_rel.get(a,'follower',key))return skip('不在此账号的粉丝列表');
@@ -280,6 +292,7 @@ async function performWrite(ctx,type,key) {
       if(targetError&&type==='unfollow'){
         // 已封禁或注销的账号查不到资料，关系以本地关注列表为准，仍受白名单与互关保护。
         const uid=db.users.get(key)?.uid,relation=db.user_rel.get(a,'following',key);
+        if(!relation&&imported)bad('账号已封禁或注销，请先在本机同步关注，再重试');
         if(!relation)return skip('已不在关注列表');
         const reason=protect();if(reason)return skip(reason);
         if(p.protectMutual!==false && relation.mutual==null)bad('无法核对互关保护');
@@ -292,7 +305,7 @@ async function performWrite(ctx,type,key) {
       if(targetError)return {status:'failed',message:targetError.kind==='banned'?'目标账号已封禁，无法确认关系':'目标账号不存在或已注销，无法确认关系'};
       if(!u.uid||u.sec_uid===self.sec_uid)bad('未能安全核对目标身份');
       if(type==='unfollow'){
-        if(!db.user_rel.get(a,'following',key)||u.follow_status===0)return skip('已不在关注列表');
+        if((!db.user_rel.get(a,'following',key)&&!imported)||u.follow_status===0)return skip('已不在关注列表');
         if(![1,2,4].includes(u.follow_status))bad('未能核对当前关注关系');
         const reason=protect(u.mutual);if(reason)return skip(reason);
         if(p.protectMutual!==false && u.mutual===null)bad('无法核对互关保护');

@@ -1,6 +1,6 @@
 <script setup>
 // 执行取关与完成后的小结。
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { Pause, Play, RotateCcw, UserPlus, X } from '@lucide/vue';
 import AnimatedNumber from './AnimatedNumber.vue';
 import LoadMore from './LoadMore.vue';
@@ -9,22 +9,23 @@ import UiButton from './UiButton.vue';
 import UiImage from './UiImage.vue';
 import { estimateWrite, startRefollow } from './cleanState.js';
 import { accounts, connectAccount, attempt, confirm, jobAction, openUser } from '../stores.js';
+import { api, on } from '../api.js';
 import { formatDuration, formatNumber } from '../format.js';
 import { useLeavePin } from '../motion.js';
 
-import { isJobConnected } from './jobUtils.js';
+import { ACTIVE, isJobConnected } from './jobUtils.js';
 
 const props = defineProps({
   job: { type: Object, required: true },
   /** [{sec_uid, nickname, avatar, status, message, retryable}]，按执行顺序 */
   rows: { type: Array, required: true },
   settings: Object,
-  /** 针对这次取关发起的重新关注任务 */
-  refollow: Object,
+  /** 针对这次取关发起的全部重新关注任务 */
+  refollows: { type: Array, default: () => [] },
 });
 const emit = defineEmits(['close']);
 
-const active = computed(() => ['queued', 'running', 'paused'].includes(props.job.status));
+const active = computed(() => ACTIVE.includes(props.job.status));
 const by = (...statuses) => props.rows.filter((r) => statuses.includes(r.status));
 const done = computed(() => by('done'));
 const skipped = computed(() => by('skipped'));
@@ -63,22 +64,46 @@ watch(
   () => (failedLimit.value = skippedLimit.value = 60),
 );
 
+// 历史页、任务页可以只重新关注一部分，按人核对已经关注回来的；null 表示还在读取。
+const followed = shallowRef(null);
+const settled = computed(() => props.refollows.filter((j) => !ACTIVE.includes(j.status)));
+// 没读到时，连接恢复后再读一次
+const reread = ref(0);
+onBeforeUnmount(on('open', () => followed.value || reread.value++));
+watch(
+  () => [reread.value, ...settled.value.map((j) => `${j.id} ${j.status} ${j.done}`)].join(),
+  async (_key, _before, onCleanup) => {
+    let stale = false;
+    onCleanup(() => (stale = true));
+    followed.value = null;
+    await attempt(async () => {
+      const details = await Promise.all(settled.value.map((j) => api.job(j.id)));
+      // 跳过的是执行时发现已经关注或已申请
+      if (!stale) followed.value = new Set(details.flatMap((d) => d.items.filter((i) => ['done', 'skipped'].includes(i.status)).map((i) => i.target_id)));
+    });
+  },
+  { immediate: true },
+);
+const remaining = computed(() => done.value.filter((p) => !followed.value?.has(p.sec_uid)));
+
 /** 正在提交重新关注的取关任务；在确认框打开前就占住，避免重复提交 */
 const submitting = ref(null);
 const followState = computed(() => {
   if (submitting.value === props.job.id) return 'busy';
-  const follow = props.refollow;
-  if (!follow) return '';
-  if (['queued', 'running', 'paused'].includes(follow.status)) return 'active';
-  // 失败或取消后可以再发起；取关重试过之后又有新的人可关注
-  return follow.status === 'done' && follow.created_at >= props.job.finished_at ? 'done' : '';
+  if (props.refollows.some((j) => ACTIVE.includes(j.status))) return 'active';
+  if (!followed.value) return 'busy';
+  return remaining.value.length ? '' : 'done';
 });
-const FOLLOW_LABELS = { active: '重新关注中', done: '已重新关注' };
+const followLabel = computed(() => {
+  if (followState.value === 'active') return '重新关注中';
+  if (followState.value === 'done') return '已重新关注';
+  return remaining.value.length < done.value.length ? `重新关注剩下的 ${formatNumber(remaining.value.length)} 人` : '重新关注这批';
+});
 
 async function followAgain() {
   if (submitting.value) return;
   const job = props.job;
-  const people = done.value;
+  const people = remaining.value;
   submitting.value = job.id;
   if (await confirm({ title: `重新关注 ${people.length} 人`, message: '私密账号需要重新申请', confirmText: '重新关注', people })) {
     const ids = people.map((p) => p.sec_uid);
@@ -148,7 +173,7 @@ async function cancel() {
       <div class="controls">
         <UiButton variant="solid" @click="emit('close')">完成</UiButton>
         <UiButton v-if="job.retryable" :icon="RotateCcw" @click="jobAction.retry(job.id)">重试失败项</UiButton>
-        <UiButton v-if="done.length" :icon="UserPlus" :loading="followState === 'busy'" :disabled="Boolean(followState)" @click="followAgain">{{ FOLLOW_LABELS[followState] ?? '重新关注这批' }}</UiButton>
+        <UiButton v-if="done.length" :icon="UserPlus" :loading="followState === 'busy'" :disabled="Boolean(followState)" @click="followAgain">{{ followLabel }}</UiButton>
       </div>
     </template>
 

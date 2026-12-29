@@ -143,10 +143,11 @@ export async function pickAll() {
 
 // ---- 用户详情 ----
 
-export const detail = reactive({ user: null, list: [], from: null, account: null });
+export const detail = reactive({ user: null, list: [], from: null, account: null, readOnly: false });
 
 /** 在任何出现用户的地方调用。from 为被点击的头像元素，list 供上下键切换，account 为详情所属账号。 */
-export function openUser(user, { list = [], from = null, account = accounts.currentId } = {}) {
+export function openUser(user, { list = [], from = null, account = accounts.currentId, readOnly = false } = {}) {
+  detail.readOnly = readOnly;
   detail.account = account;
   detail.from = from;
   detail.list = list;
@@ -426,6 +427,10 @@ async function applyJobRequest(send) {
   const job = await send();
   upsertJob(job, since);
   return getJob(job.id) ?? job;
+}
+
+export function startCleanupUnfollow(id, body) {
+  return applyJobRequest(() => api.unfollowCleanup(id, body));
 }
 
 function createJob(body) {
