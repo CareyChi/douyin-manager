@@ -67,14 +67,18 @@ export function describe(job, item, found) {
   return { name: info.title || `作品 ${id}`, image: info.cover ?? '', url: video };
 }
 
+/** 正在等限流冷却的任务 */
+export const isCooling = (job, now) => job.status === 'paused' && job.cooldown_until > now;
+
 /** 暂停原因。后端只给文字说明与冷却时间，按文字归类。 */
 export function pauseReason(job, now, connected) {
   if (job.status !== 'paused') return null;
   const message = job.message ?? '';
-  const cooling = job.resume_at > now;
-  if (cooling) {
-    const auto = !message.startsWith('已暂停');
-    return { kind: 'cooldown', title: `冷却到 ${formatTime(job.resume_at)}`, detail: auto ? `${message}，到时自动继续` : '到时后可手动继续', cooling };
+  const cooling = isCooling(job, now);
+  // 冷却期间又需要验证或重新登录时，先说那件事
+  if (cooling && !/人工验证|验证码|登录|断开/.test(message)) {
+    const auto = job.resume_at > now;
+    return { kind: 'cooldown', title: `冷却到 ${formatTime(job.cooldown_until)}`, detail: auto ? `${message}，到时自动继续` : '到时后可手动继续', cooling };
   }
   if (/结果未知/.test(message)) return { kind: 'unknown', title: '有操作结果未知', detail: '请在抖音核对标记为“结果未知”的条目' };
   if (/人工验证|验证码/.test(message)) {

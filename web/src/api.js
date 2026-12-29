@@ -109,6 +109,8 @@ export const api = {
   job: (id) => get(`/api/jobs/${seg(id)}`),
   pauseJob: (id) => post(`/api/jobs/${seg(id)}/pause`),
   resumeJob: (id) => post(`/api/jobs/${seg(id)}/resume`),
+  /** 不等限流冷却结束 */
+  skipCooldown: (id) => post(`/api/jobs/${seg(id)}/skip-cooldown`),
   cancelJob: (id) => post(`/api/jobs/${seg(id)}/cancel`),
   retryJob: (id) => post(`/api/jobs/${seg(id)}/retry`),
 

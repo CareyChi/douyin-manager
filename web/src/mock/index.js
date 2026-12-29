@@ -421,6 +421,7 @@ function retry(job) {
 function control(job, action) {
   if (action === 'retry') return retry(job);
   if (action === 'resume' && !accounts.find((a) => a.id === job.account_id)?.connected) throw new HttpError(409, '请先连接账号', 'login');
+  if (action === 'skip-cooldown') Object.assign(job, { cooldown_until: null, resume_at: null, status: 'queued' });
   if (action === 'pause' && !FINAL.includes(job.status)) job.status = 'paused';
   if (action === 'resume' && job.status === 'paused') job.status = 'queued';
   if (action === 'cancel' && !FINAL.includes(job.status)) {
@@ -646,7 +647,7 @@ function handle(method, path, q, body) {
     const rows = jobs.filter((j) => !q.account || j.account_id === q.account).sort((a, b) => b.created_at - a.created_at);
     return rows.slice(offset, offset + limit).map(publicJob);
   }
-  if ((m = /^\/api\/jobs\/([^/]+)(?:\/(pause|resume|cancel|retry))?$/.exec(path))) {
+  if ((m = /^\/api\/jobs\/([^/]+)(?:\/(pause|resume|cancel|retry|skip-cooldown))?$/.exec(path))) {
     const job = jobs.find((j) => j.id === m[1]);
     if (!job) throw new HttpError(404, '任务不存在');
     return m[2] ? control(job, m[2]) : { ...publicJob(job), items: job.items };

@@ -452,6 +452,7 @@ export function startJob(type, targets = [], params = {}, { account: accountId =
 export const jobAction = {
   pause: (id) => attempt(() => applyJobRequest(() => api.pauseJob(id))),
   resume: (id) => attempt(() => applyJobRequest(() => api.resumeJob(id))),
+  skipCooldown: (id) => attempt(() => applyJobRequest(() => api.skipCooldown(id))),
   cancel: (id) => attempt(() => applyJobRequest(() => api.cancelJob(id))),
   retry: (id) => attempt(() => applyJobRequest(() => api.retryJob(id))),
 };

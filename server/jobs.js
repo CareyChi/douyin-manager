@@ -12,7 +12,7 @@ const options = {
   readRestEvery:0, readRestSeconds:900,
 };
 const publicCols='id,account_id,type,params,status,total,done,failed,created_at,finished_at,message,resume_at,'+
-  "(SELECT COUNT(*) FROM job_items i WHERE i.job_id=jobs.id AND i.status='failed' AND COALESCE(i.message,'') NOT LIKE '执行结果未知%') AS retryable,json_extract(state,'$.progress') AS progress";
+  "(SELECT COUNT(*) FROM job_items i WHERE i.job_id=jobs.id AND i.status='failed' AND COALESCE(i.message,'') NOT LIKE '执行结果未知%') AS retryable,json_extract(state,'$.progress') AS progress,json_extract(state,'$.cooldownUntil') AS cooldown_until";
 const publicItemCols='job_id,target_id,snapshot,status,message,done_at';
 const publicItem=r=>({...r,snapshot:JSON.parse(r.snapshot),...(r.status==='failed'?{retryable:!r.message?.startsWith('执行结果未知')}:{})});
 const publicJob=r=>r&&({...r,params:JSON.parse(r.params),progress:JSON.parse(r.progress??'null')});
@@ -134,6 +134,13 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
     disarm(j.id);
     setStatus(j.id,'queued');
     const out=event(j.id); schedule(); return out;
+  }
+  // 用户决定不等限流冷却：原本会自动继续的立即继续，手动暂停的只解除冷却。
+  function skipCooldown(id) {
+    const j=row(id);
+    if(closed || j.status!=='paused' || !(j.state.cooldownUntil>now())) throw taskError('任务不在限流冷却中',409);
+    setState(j.id,'cooldownUntil',null);
+    return j.resume_at?resume(j.id):event(j.id);
   }
   function cancel(id) {
     const j=row(id);
@@ -413,7 +420,7 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
     await Promise.all([...workers.values()].map(w=>w.promise));
   }
   // 状态变为 canceled 后，仍可能有已经发出的请求尚未结算。
-  const api={register,create,pause,pauseAccount,resume,cancel,retry,list,get,close,isActive:account=>[...lanes].some(k=>k.startsWith(account+' '))};
+  const api={register,create,pause,pauseAccount,resume,skipCooldown,cancel,retry,list,get,close,isActive:account=>[...lanes].some(k=>k.startsWith(account+' '))};
   defaultQueue=api;
   return api;
 }

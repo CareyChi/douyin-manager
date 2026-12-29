@@ -2,11 +2,11 @@
 // 暂停原因与任务操作，任务中心与任务面板共用
 import { computed, ref } from 'vue';
 import { RouterLink } from 'vue-router';
-import { Link2, Pause, Play, RotateCcw, X } from '@lucide/vue';
+import { Link2, Pause, Play, RotateCcw, TimerOff, X } from '@lucide/vue';
 import UiButton from './UiButton.vue';
 import { accounts, confirm, connectAccount, jobAction } from '../stores.js';
 import { JOB_LABELS } from '../format.js';
-import { ACTIVE, isJobConnected, pauseReason } from './jobUtils.js';
+import { ACTIVE, isCooling, isJobConnected, pauseReason } from './jobUtils.js';
 
 const props = defineProps({
   job: { type: Object, required: true },
@@ -56,11 +56,12 @@ async function cancel() {
     <div class="buttons">
       <template v-if="job.status === 'paused'">
         <UiButton v-if="!connected" variant="solid" size="sm" :icon="Link2" :loading="busy === 'reconnect'" @click="reconnect">重新连接</UiButton>
-        <UiButton :variant="connected ? 'solid' : 'soft'" size="sm" :icon="Play" :disabled="!connected || reason.cooling" :loading="busy === 'resume'" @click="connected && act('resume', () => jobAction.resume(job.id))">继续</UiButton>
+        <UiButton :variant="connected ? 'solid' : 'soft'" size="sm" :icon="Play" :disabled="!connected || isCooling(job, now)" :loading="busy === 'resume'" @click="connected && act('resume', () => jobAction.resume(job.id))">继续</UiButton>
+        <UiButton v-if="connected && isCooling(job, now)" size="sm" :icon="TimerOff" :loading="busy === 'cooldown'" @click="act('cooldown', () => jobAction.skipCooldown(job.id))">取消冷却</UiButton>
         <RouterLink v-if="reason.settings" to="/settings" class="link">调整上限</RouterLink>
       </template>
       <UiButton v-else-if="active" size="sm" :icon="Pause" :loading="busy === 'pause'" @click="act('pause', () => jobAction.pause(job.id))">暂停</UiButton>
-      <UiButton v-if="canRetry" size="sm" :icon="RotateCcw" :disabled="reason?.cooling" :loading="busy === 'retry'" @click="act('retry', () => jobAction.retry(job.id))">重试失败项</UiButton>
+      <UiButton v-if="canRetry" size="sm" :icon="RotateCcw" :disabled="isCooling(job, now)" :loading="busy === 'retry'" @click="act('retry', () => jobAction.retry(job.id))">重试失败项</UiButton>
       <UiButton v-if="active" variant="ghost" size="sm" :icon="X" :loading="busy === 'cancel'" @click="cancel">取消任务</UiButton>
       <slot />
     </div>

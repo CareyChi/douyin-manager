@@ -14,8 +14,11 @@ import UiSwitch from '../components/UiSwitch.vue';
 import { accountName, autoConnecting, chooseAccount, MODE_LABELS, reconnect } from '../components/connectFlow.js';
 import { removeAccount } from '../components/removeAccount.js';
 import { wordListError } from '../components/cleanState.js';
+import { formatTime, isCooling } from '../components/jobUtils.js';
+import { useNow } from '../components/jobResults.js';
 import { api } from '../api.js';
-import { account, accounts, attempt, isWhitelisted, loadAccounts, openUser, setTheme, setWhitelisted, switchAccount, theme } from '../stores.js';
+import { JOB_LABELS } from '../format.js';
+import { account, accounts, attempt, isWhitelisted, jobAction, jobList, loadAccounts, loadJobs, openUser, setTheme, setWhitelisted, switchAccount, theme } from '../stores.js';
 
 const THEMES = [
   { value: 'system', label: '跟随系统' },
@@ -108,6 +111,18 @@ function toggle(group, key, on, fallback) {
   if (group === 'batch' && on) patch.writeBatchRestSeconds = form.value.writeBatchRestSeconds || 300;
   Object.assign(form.value, patch);
   save(group, patch);
+}
+
+// ---- 限流冷却 ----
+
+const now = useNow();
+const cooling = computed(() => jobList.value.filter((j) => isCooling(j, now.value)));
+const skipping = ref(null);
+loadJobs();
+async function skipCooldown(job) {
+  skipping.value = job.id;
+  await jobAction.skipCooldown(job.id);
+  skipping.value = null;
 }
 
 // ---- 关键词 ----
@@ -297,7 +312,21 @@ const setPath = (event) => {
       <section aria-labelledby="set-pace">
         <h2 id="set-pace">节奏</h2>
         <div class="group">
-          <SettingRow title="两次操作之间等多久" :saved="saved.write" :error="errors.write">
+          <SettingRow title="被限流后的冷却">
+            <p v-if="!cooling.length" class="muted">现在没有任务在冷却</p>
+            <ul v-else class="cooling">
+              <li v-for="j in cooling" :key="j.id">
+                <span>
+                  <strong>{{ JOB_LABELS[j.type] ?? j.type }}</strong>
+                  <span class="aux"><template v-if="accounts.list.length > 1">{{ accountName(accounts.list.find((a) => a.id === j.account_id)) }} · </template>冷却到 {{ formatTime(j.cooldown_until) }}</span>
+                </span>
+                <UiButton size="sm" :loading="skipping === j.id" @click="skipCooldown(j)">取消冷却</UiButton>
+              </li>
+            </ul>
+            <p v-if="cooling.length" class="muted">提前继续可能再次被限流</p>
+          </SettingRow>
+
+          <SettingRow title="取关、取消点赞、删除等，每做一个后等多久" :saved="saved.write" :error="errors.write">
             <div class="line">
               <NumberInput :model-value="form.writeMinSeconds" :step="0.5" label="操作最短间隔" suffix="秒" @update:model-value="setRange('write', 'min', $event)" />
               <span class="muted">到</span>
@@ -431,6 +460,19 @@ h2 {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--s2);
+}
+.cooling {
+  display: grid;
+  gap: var(--s2);
+}
+.cooling li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s4);
+}
+.cooling li > span {
+  display: grid;
 }
 .themes {
   gap: var(--s3);

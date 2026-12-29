@@ -76,6 +76,11 @@ test('写限流立即暂停同账号；读限流三十分钟后方可继续，�
   assert.ok(resumeAt-Math.floor(Date.now()/1000)>=1798);assert.throws(()=>queue.resume(r.id),/冷却/);
   queue.pause(r.id);assert.equal(queue.get(r.id).resume_at,null);
   assert.throws(()=>queue.resume(r.id),/冷却/);
+  // 手动暂停的只解除冷却，由用户点继续；会自动继续的取消冷却后立即继续
+  assert.ok(queue.get(r.id).cooldown_until);
+  assert.equal(queue.skipCooldown(r.id).status,'paused');assert.throws(()=>queue.skipCooldown(r.id),/不在限流冷却/);
+  queue.resume(r.id);await until(()=>queue.get(r.id).resume_at);
+  assert.equal(queue.skipCooldown(r.id).status,'queued');await until(()=>queue.get(r.id).status==='paused');
 });
 test('连续三次限流后不再自动继续；恢复后又读了五十次以上则重新计数',async t=>{
   const {db,queue}=setup(t);
