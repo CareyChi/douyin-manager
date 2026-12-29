@@ -304,7 +304,7 @@ Chrome 按各平台的标准安装位置查找，Windows 找不到时用 Edge，
 | B6 | 清理条件判断与扫描，附条件判断测试 | `clean.js` `clean.test.js` | Dot high | Neon low → Sonnet medium → Astra low | 未开始 |
 | B7 | 写入操作，核实 §3.2 | `douyin.js` | Dot high | Neon low → Sonnet medium → Astra low | 未开始 |
 | F6 | 清理关注流程、用户详情 | `Clean.vue` `UserDetail.vue` | Sonnet high | Dot ultra → Helium high | 未开始 |
-| V1 | 后端审查：误删误取关、任务恢复、来源校验 | 只读 | Dot high | Terra xhigh → Helium xhigh → Sonnet high | 未开始 |
+| V1 | 后端审查：误删误取关、任务恢复、来源校验 | 只读 | Astra high | Terra xhigh → Helium xhigh → Sonnet high | 未开始 |
 | V2 | 前端审查：状态、交互、动画、深色 | 只读 | Dot high | Helium high → Sonnet high | 未开始 |
 | V3 | 实际运行全部页面并截图 | — | Haiku xhigh | Terra medium | 未开始 |
 | V4 | README 使用说明 | `README.md` | Haiku xhigh | Terra medium | 未开始 |
