@@ -43,6 +43,8 @@ web/     src/styles/ 设计变量与动画   src/components/ 公共组件
 
 重连：`DevToolsActivePort` 中的地址含浏览器随机标识，能连上即为同一浏览器，直接接入；连不上视为残留文件，重新启动。移除账号时删除其独立配置目录。
 
+请求域名：抖音页面会把部分账号的列表与资料请求转到 `www-hj.douyin.com`，“自己的资料”仍走 `www.douyin.com`。页内请求须允许跨域并带上登录信息，限定同源会使这些账号能连接但读取全部失败。
+
 登录判断：`/aweme/v1/web/user/profile/self/` 返回 `user.sec_uid` 为已登录，`status_code` 8 为未登录。
 
 Chrome 按各平台的标准安装位置查找，Windows 找不到时用 Edge，也可在设置中指定。以上实测都在 Windows x64 上进行，其他平台未实机验证。

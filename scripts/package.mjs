@@ -23,17 +23,18 @@ for (const f of ['LICENSE', 'README.md', win ? 'start.bat' : 'start.command']) c
 writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'douyin-manager', version, type: 'module' }));
 if (!win) for (const f of [node, path.join(dir, 'start.command')]) chmodSync(f, 0o755);
 
-// 用包内文件实际启动一次
+// 用包内文件实际启动一次；换个端口，避免误连到本机正在运行的程序
+const url = 'http://127.0.0.1:5189';
 const data = mkdtempSync(path.join(tmpdir(), 'dm-'));
-const child = spawn(node, ['server/index.js'], { cwd: dir, env: { ...process.env, DM_DATA_DIR: data }, stdio: 'inherit' });
+const child = spawn(node, ['server/index.js'], { cwd: dir, env: { ...process.env, DM_DATA_DIR: data, PORT: '5189' }, stdio: 'inherit' });
 const exited = new Promise((r) => child.once('exit', r));
 try {
   let ok = false;
   for (let i = 0; i < 50 && !ok; i++) {
     await sleep(200);
-    ok = await fetch('http://127.0.0.1:5178/api/health').then((r) => r.ok, () => false);
+    ok = await fetch(url + '/api/health').then((r) => r.ok, () => false);
   }
-  if (!ok || !(await fetch('http://127.0.0.1:5178/')).ok) throw new Error('打包后的程序无法启动');
+  if (!ok || !(await fetch(url)).ok) throw new Error('打包后的程序无法启动');
 } finally {
   child.kill();
   await exited;

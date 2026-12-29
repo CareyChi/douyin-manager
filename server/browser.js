@@ -247,8 +247,9 @@ async function inPage({ method, pathname, payload, probe, write }, overlayShown)
     net.observe({ type: 'resource' });
     stop = () => { dom.disconnect(); net.disconnect(); };
   });
+  // 页面会把部分账号的请求转到 www-hj.douyin.com，不能限定同源。
   const sending = fetch(pathname, {
-    method, mode: 'same-origin', credentials: 'same-origin', redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(13000), abort.signal]),
+    method, credentials: 'include', redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(13000), abort.signal]),
     ...(method === 'POST' && { headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' }, body: payload }),
   });
   let response;

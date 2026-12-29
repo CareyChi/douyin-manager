@@ -26,7 +26,8 @@ export async function requestChecked(session, method, path, params = {}) {
     if (err instanceof DouyinError) throw err;
     const http = Number(err?.status ?? err?.statusCode);
     const kind = Object.hasOwn(messages, err?.kind) ? err.kind : [429,444,502].includes(http) ? 'limited' : http === 401 ? 'login' : 'failed';
-    throw new DouyinError(kind);
+    // 浏览器层的报错是固定文案，直接显示；其他异常可能带有请求内容，只给概括说明。
+    throw new DouyinError(kind, kind==='failed' && err?.kind==='failed' ? err.message : undefined);
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new DouyinError(writing?'unknown-write':'failed',writing?messages['unknown-write']:'平台响应格式无效');
   const reason=typeof data.status_msg==='string'?data.status_msg.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,200):'';

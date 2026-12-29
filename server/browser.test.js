@@ -167,8 +167,8 @@ test('仅自建标签页、同源请求、重复参数、写入空响应不重�
     const req = f.requests[0], u = new URL(req.route, 'https://www.douyin.com');
     assert.equal(u.pathname, '/aweme/v1/web/collects/video/move/');
     assert.deepEqual(u.searchParams.getAll('item_ids'), ['10', '20']); assert.equal(u.searchParams.get('collects_name'), '名字（测试）&?');
-    assert.equal(u.searchParams.get('aid'), '6383'); assert.equal(req.options.mode, 'same-origin');
-    assert.equal(req.options.credentials, 'same-origin'); assert.equal(req.options.redirect, 'error');
+    assert.equal(u.searchParams.get('aid'), '6383'); assert.equal(req.options.mode, undefined, '页面会把部分账号的请求转到 www-hj.douyin.com');
+    assert.equal(req.options.credentials, 'include'); assert.equal(req.options.redirect, 'error');
     f.replies.push(['']);
     await assert.rejects(s.request('POST', '/watchlater/remove/', { body: { remove_item_ids: ['1'], remove_type: 0 } }),
       { kind: 'unknown-write', message: /未自动重试/ });

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDemoWorld,demoSession } from './demo.js';
-import { getSelf,getUser,listFollowing,listFollowers,listWorks,listLikes,listCollects,listFolders,listFolderItems,listWatchLater,DouyinError } from './douyin.js';
+import { requestChecked,getSelf,getUser,listFollowing,listFollowers,listWorks,listLikes,listCollects,listFolders,listFolderItems,listWatchLater,DouyinError } from './douyin.js';
 
 test('模拟读取：完整翻页无重复、游标不丢项、覆盖各类关系与夹内条目',async()=>{
   const s=demoSession(),self=await getSelf(s);
@@ -71,4 +71,10 @@ test('资料缺失不应抹去已有筛选证据；明确空串与 false 覆盖'
   s.request=async()=>({status_code:0,user:{sec_uid:'u',uid:'123',signature:'',enterprise_verify_reason:'',custom_verify:'',with_commerce_entry:0}});
   const explicit=await getUser(s,'u');
   assert.equal(explicit.signature,'');assert.equal(explicit.verify,'');assert.equal(explicit.enterprise,false);assert.equal(explicit.commerce,false);
+});
+
+test('读取失败时显示浏览器层给出的原因，不带出未知异常的内容',async()=>{
+  const fail=e=>requestChecked({request:async()=>{throw e;}},'GET','/aweme/post/');
+  await assert.rejects(fail(Object.assign(Error('页内请求未完成，请检查网络及抖音页面'),{kind:'failed'})),/页内请求未完成/);
+  await assert.rejects(fail(TypeError('https://example.com/?secret=1')),e=>e.kind==='failed'&&e.message==='请求失败');
 });
