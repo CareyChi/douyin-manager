@@ -1,5 +1,6 @@
 // 识别排斥男性、性别对立的言论。不按固定短语比对，而是看“指向男性”与“排斥、贬低”两类意思
-// 是否在同一句里靠近出现，再把昵称、简介、近期作品标题的信号累加打分。纯函数，前后端共用。
+// 是否在同一句里靠近出现，再按语境（否定、标签、对谁说）定分，把昵称、简介、近期作品标题的信号累加。
+// 纯函数，前后端共用。
 
 const THRESHOLD = { low: 4.5, standard: 3, high: 1.5 };
 
@@ -49,11 +50,11 @@ function restore(raw) {
 
 // —— 意思分组 ——
 // 指向男性群体；排除男装、男友、男女、男主等无关用法。
-const MALE = '(?:(?<![渣猛暖型宅帅美前])(?:直|臭|死|狗|老|小|所有|一切)?男(?!装|鞋|科|裤|款|表|包|朋|友|主|配|二|一|三|号|女|孩|宝|神|篮|足|排|团|单|双|高|低音|中音|声|频|模|闺|票|家|方|装|妆|香|士?(?:西|衬|护|理|发|养|健|服))(?:的|生|人|士|性|粉|宾|网友|同胞|孩子)?们?|蝻(?:的|人|生)?|雄性|公的(?!是|司|开|平)|老爷们)';
+const MALE = '(?:(?<![渣猛暖型宅帅美前坏]|肌肉)(?:直|臭|死|狗|老|小|所有|一切)?男(?!装|鞋|科|裤|款|表|包|朋|友|主|配|二|一|三|号|女|孩|宝|神|篮|足|排|团|单|双|高|低音|中音|声|频|模|闺|票|家|方|装|妆|香|士?(?:西|衬|护|理|发|养|健|服))(?:的|生|人|士|性|粉|宾|网友|同胞|孩子)?们?|蝻(?:的|人|生)?|雄性|公的(?!是|司|开|平)|老爷们)';
 const ACT = '(?:关注?|扰|打扰|进|入|看|加|私信?|粉|互动|评论?|来|刷|点赞|靠近|接近|碰|沾|联系|聊|撩|凑|围观|留言|搭讪|说话|出现|问|发|点)';
 const NO = '(?:勿|莫|别|禁止?|不要|不许|不准|不得|不能|不可以?|不给|不让|不用|不必|严禁|请勿|谢绝|拒绝?)';
 // 本身就表示驱赶、拒绝的说法
-const AWAY = '(?:勿扰|勿进|勿关|勿来|滚|爬开|爬远|走开|死开|远离|离我远|绕道|绕行|绕路|绕开|止步|免进|退散|退退退|退下|退出|屏蔽|拉黑|黑名单|踢了?|不欢迎|不接待|不收|不加|不回复?|不理|不通过|不互关|不回关|一律删|秒删|抵制|讨厌|反感|厌恶|回避|闭嘴|闭麦|禁入|谢绝|拒绝?|禁(?!欲|忌|毒|食|止吸)|达咩|no)';
+const AWAY = '(?:勿扰|勿进|勿关|勿来|滚|爬开|爬远|走开|死开|远离|离我远|绕道|绕行|绕路|绕开|止步|免进|退散|退退退|退下|退出|屏蔽|拉黑|黑名单|踢了?|不欢迎|不接待|不收(?!拾|敛|集|藏|到|费)|不加(?!班|油|糖|入)|不回复?|不理|不通过|不互关|不回关|一律删|秒删|秒死|抵制|讨厌|反感|厌恶|回避|闭嘴|闭麦|禁入|谢绝|拒绝?|禁(?!欲|忌|毒|食|止吸)|达咩|no)';
 const VILE = '(?:垃圾|恶心|下头|普信|普却|油腻|猥琐|低贱|下贱|犯贱|贱|烂|废物|废柴|愚蠢|蠢|丑陋|丑|臭|该死|去死|死绝|死光|没一个好|没有?好东西|没有?一个好|不是好?东西|不是人|不配|骗子|肮脏|脏|有毒|祸害|癌|蛆|畜生|畜牲|畜|阉|绝种|灭绝|绝后|劣等|劣质|劣根|自恋|巨婴|爹味|恶臭|恶毒|自私|虚伪|没用|无能|不可信|信不过|靠不住|多余|寄生|吸血|管不住|下半身|原罪|基因缺陷|低等|不如狗)';
 const ALL = '(?:都|全|没一个|所有|一切|任何|天下|就是|果然|永远|本质|普遍|这个性别|这种生物|这个物种)';
 const FEMALE = '(?:女(?!装|鞋|包|裤|款|友|朋|儿|婿|主|配|科)(?:的|生|性|孩子?|粉|士|人)?|姐妹|集美|姬美|姐姐)';
@@ -75,7 +76,7 @@ const SIGNALS = [
   [2, `${FEMALE}(?:专属|专区|限定|only|互助|空间)`, 'female-only'],
   [3, near(MALE, NOT + VILE, 3), 'insult'],
   [1.5, near(ALL, `${MALE}[^|]{0,6}?(?:死|坏|渣|骗|脏|狗|猪|一样|德行|德性|嘴脸)`, 3), 'insult'],
-  [3, '蝻|(?<![中韩美英法德俄泰外全各本我])国男(?!篮|足|排|团|装|孩|生|人|子|士|性)|普信男|下头男|直男癌|屌癌|[吊屌]子(?:都|们)|龟男|恨男|媚男|男(?:人|的)?(?:至|致)死|男(?:人|的)?(?:都|全)(?:该|得|去)?死', 'slur'],
+  [3, '蝻|(?<![中韩美英法德俄泰外全各本我])国男(?!篮|足|排|团|装|孩|生|人|子|士|性)|普信男|下头男|直男癌|屌癌|[吊屌]子(?:都|们)|龟男|恨男|(?<!不|媚[女宅])媚男(?![^|]{0,2}媚)|男(?:人|的)?(?:至|致)死|男(?:人|的)?(?:都|全)(?:该|得|去)?死', 'slur'],
   [2, '婚驴|女奴|驴子?(?:叫|婚)|雌堕|娇妻(?:文学|癌|病)|精神男人|皇汉男|孝男|男宝妈|扶弟|(?<!讨)厌男', 'slur'],
   [1.5, '男凝|凝男|凝视(?:女|我)|服美役|女本位|父权|男权|雄竞|爹味|爹系|有毒的?男|姐姐妹妹站起来|去性缘|性缘脑|不婚不育|反婚|反育|恐婚恐育|冠姓权|随母姓', 'topic'],
   [1, '雌竞|娇妻|女权|女性主义|女性觉醒|婚姻是|彩礼(?:是|不)|厌女|重男轻女|智者不入爱河|搞钱不搞男', 'topic'],
@@ -83,6 +84,9 @@ const SIGNALS = [
 
 // 说的是反对此类言论，不是持有此类立场。
 const OPPOSING = /(?:反对?|抵制|拒绝|远离|讨厌|厌恶|打击|滚|怼|揭露|痛恨|不是)[^|]{0,4}(?:女权|女拳|拳师|仙女|厌男|男女对立|性别对立)|(?:女权|女拳|拳师|拳法|小仙女)[^|]{0,3}(?:勿|别|滚|止步|退散|绕道|远离|恶心|禁)/u;
+
+// 内容是给男性看的：教男生化妆、穿搭等。
+const FOR_MEN = /男(?:生|士|人|性)?(?:化?妆|美妆|变帅|变美|爆改|改造|打扮|形象|护肤|发型|穿搭|减脂|增肌)/u;
 
 // 昵称里单独的“普信男”“油腻男”多为自嘲。
 const SELF = new RegExp(`^${VILE}?(?:普信|下头|直)?男(?:人|生|孩)?癌?$`, 'u');
@@ -92,17 +96,36 @@ const DENY = /(?:不|没有?|从没|从不)(?:是|会|想|曾|任何)?(?:觉得|
 // 否定看法时，后面的“去死”也是被否定的内容。
 const THINK = /(?:不|没有?|从没|从不)(?:会|想|曾)?(?:觉得|认为)/u;
 
+// 前面是否定时意思相反：“没有丑男人”“没见过猥琐男”“没有男生会拒绝”。
+const NONE = /(?:没有?|没见过|没遇到?过|哪有|不存在)(?:什么|哪个|几个)?$/u;
+// 明着赶人、厌恶的说法
+const HOSTILE = /滚|拉黑|黑名单|爬|走开|死|讨厌|反感|厌恶|不喜欢|不需要|不欢迎|抵制|绕|禁|踢|闭|远离|离我|退|贱|蝻|雄性/u;
+/** 按语境定分，0 表示不算 */
+function weigh(kind, score, text, before, source) {
+  if (kind !== 'topic' && NONE.test(before)) return 0;
+  if (source === 'post') {
+    // “仅女生可见”是蹭流量的标签；标题里“男生不要……”多是给男性的建议。
+    if (kind === 'female-only') return 0;
+    if (kind === 'exclude' && !HOSTILE.test(text) && !/关|扰|进|入|靠近/u.test(text)) return 0;
+  }
+  // “嘴脏的男人”说的是某一种人，不是全体
+  if (kind === 'insult' && SOME.test(text)) return Math.min(score, 1.5);
+  return score;
+}
+const SOME = new RegExp(`^${VILE}的`, 'u');
+
 /** 一段文字里的信号，同一处文字只算一次，取分值最高的 */
-function signals(raw, name) {
+function signals(raw, source) {
   const { s, slice } = restore(raw), found = [];
   if (!s) return found;
   // 只影响同一句：“反对女拳。男人都是垃圾”的后一句照常判断。
   const segment = at => (s.slice(s.lastIndexOf('|', at) + 1, (s.indexOf('|', at) + 1 || s.length + 1) - 1));
   const denied = at => { const t = segment(at); return DENY.test(t) && !/滚|勿扰|止步|拉黑|绕道|不欢迎/.test(t) && (THINK.test(t) || !t.includes('去死')); };
   const opposing = at => OPPOSING.test(segment(at));
-  for (const { score, kind, re } of SIGNALS) {
+  for (const { score: full, kind, re } of SIGNALS) {
     for (const m of s.matchAll(re)) {
-      if (m[0] && !(kind !== 'topic' && denied(m.index)) && !(kind !== 'exclude' && opposing(m.index)) && !(name && kind !== 'exclude' && SELF.test(m[0]))) found.push({ score, kind, text: m[0], from: m.index, to: m.index + m[0].length });
+      const score = weigh(kind, full, m[0], s.slice(s.lastIndexOf('|', m.index - 1) + 1, m.index), source);
+      if (score && m[0] && !(kind !== 'topic' && denied(m.index)) && !(kind !== 'exclude' && opposing(m.index)) && !(source === 'nickname' && kind !== 'exclude' && SELF.test(m[0]))) found.push({ score, kind, text: m[0], clause: segment(m.index), from: m.index, to: m.index + m[0].length });
     }
   }
   const kept = [];
@@ -234,10 +257,16 @@ export function temper(signature) {
 export function judge({ nickname, signature, titles = [] }, { sensitivity = 'standard', keywords = [], find = wordFinder(keywords) } = {}) {
   if (!Object.hasOwn(THRESHOLD, sensitivity)) throw Error('灵敏度无效');
   const parts = [['nickname', nickname], ['signature', signature]].map(([source, text]) =>
-    ({ source, text: text ?? '', list: signals(text, source === 'nickname'), own: find(text) }));
+    ({ source, text: text ?? '', list: signals(text, source), own: find(text) }));
   const said = parts.flatMap(p => p.list), own = parts.flatMap(p => p.own);
   // 标题常是转述或讲故事，单条只计一半；至少两条命中才计入。
-  const posts = titles.map((title, index) => ({ title, index, own: find(title), ...analyze(title) })).filter(p => p.score >= 1 || p.own.length);
+  // 同一句话、同一个标签在多条作品里重复，只算一次。
+  const forMen = FOR_MEN.test(signature ?? '') || titles.filter(t => FOR_MEN.test(t)).length > 1, seen = new Set();
+  const posts = titles.map((title, index) => {
+    const list = signals(title, 'post').filter(x => !seen.has(x.clause) && (!forMen || x.kind === 'slur'));
+    for (const x of list) seen.add(x.clause);
+    return { title, index, own: find(title), score: total(list), matched: raws(list) };
+  }).filter(p => p.score >= 1 || p.own.length);
   const fromPosts = posts.length < 2 ? 0 : Math.min(6, posts.reduce((n, p) => n + Math.min(3, p.score) / 2, 0));
   const score = total(said) + fromPosts;
   const byWord = own.length > 0 || posts.filter(p => p.own.length).length > 1, hit = byWord || score >= THRESHOLD[sensitivity];
