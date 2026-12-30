@@ -11,7 +11,7 @@ import StateView from './StateView.vue';
 import UiButton from './UiButton.vue';
 import UiImage from './UiImage.vue';
 import { api } from '../api.js';
-import { conditionColor, evidenceLabel, evidenceText, excerpt, loadSaved, ruleParams, rulesChanged, ruleText } from './cleanState.js';
+import { conditionColor, evidenceLabel, evidenceText, excerpt, loadSaved, ranked, ruleParams, rulesChanged, ruleText } from './cleanState.js';
 import { accounts, attempt, confirm, jobAction, openByName, openUser, retryJob, selection, toast } from '../stores.js';
 import { keepSelection } from '../motion.js';
 import { canRetry, describe, formatTime, isJobConnected, isUnknown, ITEM_STATUS } from './jobUtils.js';
@@ -116,7 +116,7 @@ const view = computed(() =>
     const info = describe(props.job, item, found(item));
     const unknown = isUnknown(item);
     const hit = isHit(item);
-    const evidence = item.snapshot?.evidence?.length ? item.snapshot.evidence : null;
+    const evidence = item.snapshot?.evidence?.length ? ranked(item.snapshot.evidence) : null;
     const reasons = hit ? (evidence?.map(evidenceLabel) ?? item.snapshot.reasons ?? []).join('、') : '';
     return {
       item,

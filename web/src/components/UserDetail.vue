@@ -258,7 +258,7 @@ onBeforeUnmount(() => {
     </template>
 
     <p v-if="canceled || banned" class="closed">{{ canceled ? '账号已注销，没有可看的内容' : '账号被封禁，没有可看的内容' }}</p>
-    <UserWorks v-else :sec-uid="user.sec_uid" :account="account" :target="user.openWork" :secret="Boolean(info.secret) && info.aweme_count !== 0" @view="viewing = $event" @latest="latest = $event" />
+    <UserWorks v-else :sec-uid="user.sec_uid" :account="account" :target="user.openWork" :secret="Boolean(info.secret) && info.aweme_count !== 0" :published="info.aweme_count > 0" @view="viewing = $event" @latest="latest = $event" />
     <UnfollowDialog ref="unfollowDialog" />
   </article>
 </template>

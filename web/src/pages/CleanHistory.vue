@@ -7,7 +7,7 @@ import { account, accounts, closeUser, confirm, connectAccount, dismissConfirm, 
 import { captureSubmission } from '../submission.js';
 import { formatDuration, formatNumber } from '../format.js';
 import { chooseAccount } from '../components/connectFlow.js';
-import { altFact, altsFor, byCondition, codesOf, collectedOf, conditionLabel, estimateWrite, evidenceLabel, keptIds, loadAlts, startRefollow, tintOf } from '../components/cleanState.js';
+import { altFact, altsFor, byCondition, codesOf, collectedOf, conditionLabel, estimateWrite, evidenceLabel, keptIds, loadAlts, ranked, startRefollow, tintOf } from '../components/cleanState.js';
 import { files, pickExport, pickImport } from '../components/taskEntry.js';
 import CleanReview from '../components/CleanReview.vue';
 import HistoryRun from '../components/HistoryRun.vue';
@@ -44,7 +44,7 @@ const run = computed(() => {
 watch(() => run.value?.id, id => { if (id && !submitted.value) submitted.value = id; }, { flush:'sync' });
 const canFollow = computed(() => sameLogin(record.value));
 const external = computed(() => Boolean(record.value?.imported && !canFollow.value));
-const hits = computed(() => record.value?.hits_list ?? []);
+const hits = computed(() => (record.value?.hits_list ?? []).map(u => ({ ...u, evidence: ranked(u.evidence) })));
 const rowAlts = computed(() => (auditing.value && alsoAlts.value ? new Map(hits.value.map((u) => [u.sec_uid, altsFor(alts.value, [u.sec_uid], hits.value, protectMutual.value)])) : null));
 const shown = computed(() => hits.value.filter(u =>
   (outcome.value === 'all' || u.outcome === outcome.value) &&

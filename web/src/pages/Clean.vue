@@ -14,7 +14,7 @@ import ScanMatrix from '../components/ScanMatrix.vue';
 import StateView from '../components/StateView.vue';
 import UiButton from '../components/UiButton.vue';
 import UiSwitch from '../components/UiSwitch.vue';
-import { altFact, altsFor, CONDITIONS, byCondition, codesOf, collectedOf, estimateScan, estimateWrite, keptIds, loadAlts, loadSaved, persist, saveKept, previewer, review, conditionLabel, evidenceLabel, ruleParams, rulesChanged, tally, tintOf, wordListError } from '../components/cleanState.js';
+import { altFact, altsFor, CONDITIONS, byCondition, codesOf, collectedOf, estimateScan, estimateWrite, keptIds, loadAlts, loadSaved, persist, saveKept, previewer, ranked, review, conditionLabel, evidenceLabel, ruleParams, rulesChanged, tally, tintOf, wordListError } from '../components/cleanState.js';
 import { pickExport, pickImport } from '../components/taskEntry.js';
 import { useCleanItems } from '../components/cleanItems.js';
 import { BULK, captureSubmission, readPages } from '../submission.js';
@@ -212,7 +212,7 @@ function scanHits(items, following, job, owner) {
     if (!person || person.whitelisted || isWhitelisted(owner, person) || (person.mutual && job.params?.protectMutual !== false)) continue;
     const fresh = item.snapshot.user;
     result.push({ ...person, ...fresh, sec_uid: person.sec_uid, mutual: person.mutual, whitelisted: false,
-      last_post_at: fresh?.last_post_at ?? person.last_post_at, reasons: item.snapshot.reasons, evidence: item.snapshot.evidence ?? [] });
+      last_post_at: fresh?.last_post_at ?? person.last_post_at, reasons: item.snapshot.reasons, evidence: ranked(item.snapshot.evidence ?? []) });
   }
   return result;
 }

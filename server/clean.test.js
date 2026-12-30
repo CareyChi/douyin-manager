@@ -72,6 +72,27 @@ test('看得到作品就不再读资料，低龄置顶不代表停更；24小时
   assert.equal((await f.run()).snapshot.status,'clear'); assert.deepEqual(f.calls,['/aweme/post/']);
   assert.deepEqual(f.checks,['a','a','a','a']); assert.deepEqual(f.pace,['detail']);
 });
+test('作品被对方隐藏：私密账号不再翻页，其他人往后找看得见的；都不算失败，也不当成没发过',async t=>{
+  const t0=Math.floor(Date.now()/1000), conditions=['zero','inactive','banned'];
+  const api=(secret,pages)=>{let n=0;return (_m,path)=>path==='/aweme/post/'?pages(n++):{status_code:0,user:{sec_uid:'u',secret,aweme_count:140}};};
+  const blank=n=>({status_code:0,has_more:1,max_cursor:9000-n,aweme_list:[]});
+  const works=f=>f.calls.filter(c=>c==='/aweme/post/').length;
+  const locked=fixture(t,{conditions},api(1,blank)), a=await locked.run();
+  assert.deepEqual([a.status,a.snapshot.status,a.message,works(locked)],['done','clear','看不到作品：私密账号',1]);
+  assert.equal((await locked.run()).message,a.message);assert.equal(works(locked),1,'已读过的不重复请求');
+  const both=fixture(t,{conditions:[...conditions,'private']},api(1,blank));
+  assert.deepEqual((await both.run()).snapshot.reasons,['私密账号']);
+  const hidden=fixture(t,{conditions},api(0,blank)), b=await hidden.run();
+  assert.deepEqual([b.status,b.snapshot.status,b.message,works(hidden)],['done','clear','看不到作品：对方已隐藏',5]);
+  const later=fixture(t,{conditions},api(0,n=>n<2?blank(n):{status_code:0,has_more:0,aweme_list:[{aweme_id:'old',create_time:t0-200*DAY}]})), c=await later.run();
+  assert.deepEqual([c.snapshot.reasons,c.message,works(later)],[['长期未更新'],undefined,3]);
+  const stuck=fixture(t,{conditions},api(0,()=>({status_code:0,has_more:1,max_cursor:0,aweme_list:[]})));
+  assert.equal((await stuck.run()).status,'failed','游标不动说明没有正常返回');
+});
+test('同时命中多条时按优先级排列',()=>{
+  const u={nickname:'',signature:'男生勿扰，脾气不好',aweme_count:0,banned:1,canceled:0};
+  assert.deepEqual(match(u,{conditions:['zero','temper','banned','bio']}),['性别对立言论','账号被封禁','简介臭脾气','没有发布过作品']);
+});
 test('看不到作品时由资料确认零；作品接口报对方异常时改看资料，限流照常中断',async t=>{
   const f=fixture(t,{conditions:['zero','inactive']},(_m,path)=>path==='/aweme/post/'?{status_code:0,has_more:0,aweme_list:[]}:{status_code:0,user:{sec_uid:'u',aweme_count:0}});
   f.db.users.put({sec_uid:'u',aweme_count:67});
@@ -136,7 +157,7 @@ test('账户级封禁不能被当成目标账号封禁命中',async t=>{
 
 test('已注销不屏蔽本次关注列表上独立成立的条件',async t=>{
   const f=fixture(t,{conditions:['canceled','bio'],mode:'all'},()=>({status_code:3170}));
-  assert.deepEqual((await f.run()).snapshot.reasons,['账号已注销','性别对立言论']);
+  assert.deepEqual((await f.run()).snapshot.reasons,['性别对立言论','账号已注销']);
 });
 
 test('扫描批末核验覆盖不足20人的末批；中途切号不写资料、关系、作品或命中，恢复从新身份开始',async t=>{
@@ -175,8 +196,8 @@ test('封禁和禁言证据过期后恢复；新资料缺字段不抹掉关注�
   f.db.users.put({sec_uid:'u',enterprise:true,verify:'企业'});
   const expire=()=>f.db.user_rel.put({account_id:'a',kind:'following',sec_uid:'u',profile_checked_at:Math.floor(Date.now()/1000)-DAY});
   assert.ok((await f.run()).snapshot.reasons.includes('账号被封禁'));
-  pass++;expire();assert.deepEqual((await f.run()).snapshot.reasons,['疑似被禁言','企业或营销号','性别对立言论']);
-  pass++;expire();assert.deepEqual((await f.run()).snapshot.reasons,['企业或营销号','性别对立言论']);assert.equal(f.calls.length,3);
+  pass++;expire();assert.deepEqual((await f.run()).snapshot.reasons,['性别对立言论','疑似被禁言','企业或营销号']);
+  pass++;expire();assert.deepEqual((await f.run()).snapshot.reasons,['性别对立言论','企业或营销号']);assert.equal(f.calls.length,3);
   assert.ok(!f.db.users.get('u').banned && !f.db.users.get('u').muted);
 });
 test('建任务时冻结生效词库；不论暂停恢复或设置变更都沿用原值，显式空库优先',async t=>{

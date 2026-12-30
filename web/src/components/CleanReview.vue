@@ -411,7 +411,7 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
 }
 .line {
   display: grid;
-  grid-template-columns: 76px minmax(0, 1fr);
+  grid-template-columns: minmax(76px, max-content) minmax(0, 1fr);
   align-items: baseline;
   gap: var(--s3);
   padding: 2px 0;

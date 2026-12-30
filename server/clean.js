@@ -5,9 +5,10 @@ import { syncing } from './uncollect.js';
 import { checkReadOwner, statusEvidence, statusFields, syncFollowing } from './sync.js';
 
 const DAY = 86400;
+// 先后就是同时命中多条时的优先级，与界面 CONDITIONS 一致。
 const labels = {
-  bio: '性别对立言论', flattery: '迎合女性言论', temper: '简介臭脾气', zero: '没有发布过作品', inactive: '长期未更新', muted: '疑似被禁言',
-  canceled: '账号已注销', banned: '账号被封禁', notFollowingBack: '没有回关我', private: '私密账号',
+  bio: '性别对立言论', banned: '账号被封禁', flattery: '迎合女性言论', temper: '简介臭脾气', zero: '没有发布过作品', inactive: '长期未更新', muted: '疑似被禁言',
+  canceled: '账号已注销', notFollowingBack: '没有回关我', private: '私密账号',
   business: '企业或营销号', lowFollowers: '粉丝数低于阈值', keyword: '命中自定义关键词',
 };
 const yes = v => v === true || v === 1;
@@ -18,6 +19,8 @@ const timestamp = v => count(v) && v > 0;
 const fresh = (value, now, since=Infinity) => timestamp(value) && value <= now && (now - value < DAY || value >= since);
 // 作品列表读取方式的版本：旧版会漏作品，那时读到的只能说明“没有停更”。
 const WORKS_REV = 2;
+// 第一页的作品全被对方隐藏时，最多翻到第几页去找看得见的。
+const HIDDEN_PAGES = 5;
 
 function words(entries) {
   if (!Array.isArray(entries) || entries.length > 256 ||
@@ -33,7 +36,7 @@ function compile(p, settingsWords = []) {
   if (!['all','any'].includes(mode) || !count(days) || !count(minFollowers) ||
       typeof protectMutual !== 'boolean'||
       !['low','standard','high'].includes(sensitivity) || typeof scanPosts !== 'boolean') throw Error('清理条件参数无效');
-  const enabled = new Set(conditions);
+  const enabled = new Set(Object.keys(labels).filter(k => conditions.includes(k)));
   const extra = enabled.has('bio') ? p.keywords ?? settingsWords : [];
   const stance = {sensitivity, scanPosts, find:words(extra), key:JSON.stringify([sensitivity,scanPosts,extra])};
   const custom = enabled.has('keyword') ? words(p.customKeywords ?? []) : null;
@@ -140,7 +143,7 @@ function assess(db,sec_uid,edge,rules,now,since) {
   const profileDue=()=>needsProfile && (!profileFresh || !Array.isArray(edge.profile_evidence) || enabled.has('zero') && !count(edge.profile_count) && !terminal(user));
   const worksFresh=fresh(edge.works_checked_at,now,since)&&Array.isArray(edge.recent_posts)&&
     (edge.works_rev===WORKS_REV||timestamp(edge.visible_post_at)&&now-edge.visible_post_at<=rules.days*DAY);
-  if(!worksFresh)user.recent_posts=[];
+  if(!worksFresh)Object.assign(user,{recent_posts:[],works_checked_at:null});
   // 昵称和简介已能判断时不再读作品。
   const needsWorks=()=>enabled.has('inactive')||(enabled.has('bio')||enabled.has('flattery'))&&rules.stance.scanPosts&&!stanceOf({...user,recent_posts:[]},rules).hit;
   // 须同时满足时，关注列表已能排除的人不用再请求。
@@ -178,14 +181,20 @@ async function detail(ctx,sec_uid,edge,rules,now,since) {
     Object.assign(user,profilePatch,edgePatch);
   }
   async function readWorks() {
-    await ctx.pace('detail');
-    const page=await listWorks(await ctx.session(),{sec_uid,cursor:0,count:20});
-    ctx.checkpoint();
-    if(!page.items.length&&page.has_more) throw Error('抖音没有返回作品内容');
+    // 对方隐藏的作品抖音照样分页，只是内容为空：私密账号不用再翻，其他人往后找看得见的。
+    let page, cursor=0;
+    for(let n=1;;n++){
+      await ctx.pace('detail');
+      page=await listWorks(await ctx.session(),{sec_uid,cursor,count:20});
+      ctx.checkpoint();
+      if(page.items.length||!page.has_more||yes(user.secret)||n===HIDDEN_PAGES) break;
+      if(String(page.next_cursor)===String(cursor)) throw Error('抖音没有返回作品内容');
+      cursor=page.next_cursor;
+    }
     if(page.items.some(i=>!timestamp(i.created_at))) throw Error('作品缺少发布时间');
     const latest=page.items.length?Math.max(...page.items.map(i=>i.created_at)):null;
     profilePatch.last_post_at=user.last_post_at=edgePatch.visible_post_at=latest;
-    edgePatch.works_checked_at=now;edgePatch.works_rev=WORKS_REV;
+    user.works_checked_at=edgePatch.works_checked_at=now;edgePatch.works_rev=WORKS_REV;
     const posts=page.items.map(i=>({aweme_id:i.aweme_id,title:(i.title??'').slice(0,200),created_at:i.created_at}));
     user.recent_posts=edgePatch.recent_posts=posts;
     if(posts.length&&previous?.aweme_count===0)profilePatch.aweme_count=null;
@@ -213,7 +222,9 @@ function skipped(db,account,k,config,mutual){
 function settle(k,user,config,now,bio){
   const subject=yes(user.canceled)||yes(user.banned)?{...user,aweme_count:null,last_post_at:null}:user;
   const evidence=evaluate(subject,config,now,bio), reasons=evidence.map(e=>e.reason);
-  return {status:'done',snapshot:{status:reasons.length?'hit':'clear',at:now,
+  // 有作品却一条也看不到时说明原因，免得被当成漏判。
+  const unseen=!reasons.length&&user.works_checked_at&&!user.recent_posts?.length&&(user.aweme_count>0||yes(user.secret));
+  return {status:'done',...(unseen?{message:'看不到作品：'+(yes(user.secret)?'私密账号':'对方已隐藏')}:{}),snapshot:{status:reasons.length?'hit':'clear',at:now,
     user:{sec_uid:k,uid:user.uid??null,mutual:user.mutual??null,nickname:user.nickname,avatar:user.avatar,signature:user.signature,last_post_at:user.last_post_at},reasons,evidence}};
 }
 // 旧版读作品会漏，“长期未更新”的命中不可信：没结束的扫描放回待查，已结束的改为未能判断，由用户点“重新检查”。

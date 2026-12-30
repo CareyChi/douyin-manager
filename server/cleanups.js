@@ -3,7 +3,7 @@ import { uncollectAuthors } from './uncollect.js';
 const final = ['done','failed','canceled'];
 const marks = ['hit','clear','protected','failed','todo'];
 const outcomes = ['done','failed','skipped','pending','kept','refollowed'];
-const keys = ['bio','flattery','temper','zero','inactive','muted','canceled','banned','notFollowingBack','private','business','lowFollowers','keyword'];
+const keys = ['bio','banned','flattery','temper','zero','inactive','muted','canceled','notFollowingBack','private','business','lowFollowers','keyword'];
 const defaults = {days:90,minFollowers:100,protectMutual:true,sensitivity:'standard',scanPosts:true,customKeywords:[]};
 const now = () => Math.floor(Date.now()/1000);
 const error = (message,status=400) => Object.assign(Error(message),{status});

@@ -6,16 +6,16 @@ import { startJob } from '../stores.js';
 
 const DAY = 86400;
 
-/** 命中原因文字与后端扫描结果一致；short 用于筛选和标签 */
+/** 命中原因文字与后端扫描结果一致；short 用于筛选和标签。先后就是同时命中多条时的优先级 */
 export const CONDITIONS = {
   bio: { reason: '性别对立言论', short: '性别对立' },
+  banned: { reason: '账号被封禁', short: '已封禁' },
   flattery: { reason: '迎合女性言论', short: '迎合女性' },
   temper: { reason: '简介臭脾气', short: '简介臭脾气' },
   zero: { reason: '没有发布过作品', short: '没发过作品' },
   inactive: { reason: '长期未更新', short: '长期未更新' },
   muted: { reason: '疑似被禁言', short: '疑似禁言' },
   canceled: { reason: '账号已注销', short: '已注销' },
-  banned: { reason: '账号被封禁', short: '已封禁' },
   notFollowingBack: { reason: '没有回关我', short: '没回关' },
   private: { reason: '私密账号', short: '私密' },
   business: { reason: '企业或营销号', short: '企业营销' },
@@ -44,6 +44,8 @@ export const altFact = (list) => ['小号', `同步取关 ${formatNumber(list.le
 
 const ORDER = Object.keys(CONDITIONS);
 export const conditionColor = (key) => `var(--c-${key})`;
+/** 依据按优先级排列；旧版本的结果没有排过 */
+export const ranked = (evidence) => [...evidence].sort((a, b) => ORDER.indexOf(a.code) - ORDER.indexOf(b.code));
 export const codesOf = (user) => user.evidence.map((e) => e.code);
 /** 圆点按哪个条件着色：命中多条时取排在最前的；正按某个条件查看时，符合的人用那个条件的颜色 */
 export const tintOf = (codes, filter) => (codes.includes(filter) ? filter : ORDER.find((k) => codes.includes(k)));
