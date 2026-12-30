@@ -5,7 +5,7 @@ import { Check } from '@lucide/vue';
 import FormDialog from './FormDialog.vue';
 import LoadMore from './LoadMore.vue';
 import UiButton from './UiButton.vue';
-import { CONDITIONS } from './cleanState.js';
+import { conditionLabel } from './cleanState.js';
 import { files, IMPORT_LIMIT } from './taskEntry.js';
 import { api, on } from '../api.js';
 import { accounts, activeJobs, toast } from '../stores.js';
@@ -64,7 +64,7 @@ async function submit() {
             <span class="box"><Check v-if="picked.has(r.id)" :size="14" aria-hidden="true" /></span>
             <span class="what">
               <span><span class="swipe" :class="{ 'is-on': picked.has(r.id) }">{{ stamp(r.created_at) }}</span><span v-if="r.imported" class="aux"> 导入 · {{ r.account.nickname }}</span></span>
-              <span class="aux ellipsis">{{ r.conditions.map((c) => CONDITIONS[c].short).join('、') }}</span>
+              <span class="aux ellipsis">{{ r.conditions.map((c) => conditionLabel(c, r.params)).join('、') }}</span>
             </span>
             <span class="aux numbers">命中 {{ formatNumber(r.hits) }}<br />已取关 {{ formatNumber(r.unfollowed) }}</span>
           </button>

@@ -48,7 +48,31 @@ export function tally(codeLists, conditions) {
   return ORDER.filter((key) => conditions.includes(key)).map((key) => ({ key, count: count.get(key) ?? 0 }));
 }
 
-export const shortReason = (reason) => Object.values(CONDITIONS).find((c) => c.reason === reason)?.short ?? reason;
+/** 条件名称；粉丝少的带上阈值 */
+export const conditionLabel = (key, params) => (key === 'lowFollowers' && params?.minFollowers != null ? `粉丝少于${params.minFollowers}` : CONDITIONS[key].short);
+export const evidenceLabel = (e) => conditionLabel(e.code, { minFollowers: e.threshold });
+
+/** 选好的条件转成扫描参数，只带用得到的 */
+export function ruleParams({ conditions, mode, days, minFollowers, protectMutual, customKeywords, sensitivity, scanPosts }, words) {
+  const params = { conditions: [...conditions], mode, protectMutual, days, minFollowers };
+  if (conditions.includes('bio')) Object.assign(params, { keywords: [...words], sensitivity, scanPosts });
+  if (conditions.includes('keyword')) params.customKeywords = [...customKeywords];
+  return params;
+}
+/** 只比较影响结果的部分：没勾选的条件，参数不同也算没变 */
+export function rulesChanged(before, after) {
+  const key = (p) => {
+    const has = (k) => p.conditions.includes(k);
+    return JSON.stringify([ORDER.filter(has), p.conditions.length > 1 && p.mode === 'all', p.protectMutual !== false, has('inactive') && (p.days ?? 90), has('lowFollowers') && (p.minFollowers ?? 100),
+      has('bio') && [p.keywords ?? [], p.sensitivity ?? 'standard', p.scanPosts !== false], has('keyword') && p.customKeywords]);
+  };
+  return key(before) !== key(after);
+}
+/** 一句话说明条件，用于确认框 */
+export function ruleText(p) {
+  const extra = { inactive: ` ${p.days ?? 90} 天`, bio: p.keywords?.length ? `（补充词 ${p.keywords.length}）` : '', keyword: `（${p.customKeywords?.join('、')}）` };
+  return p.conditions.map((k) => conditionLabel(k, p) + (extra[k] ?? '')).join(p.mode === 'all' ? ' 且 ' : '、') + (p.protectMutual === false ? '，不保留互关' : '，保留互关');
+}
 
 // 长度口径与后端一致：去除首尾空白后按 JS 字符串长度校验。
 export function wordError(word) {
@@ -90,7 +114,7 @@ export function previewer({ days, minFollowers, bioHits, keywordHits }, now = Da
  * listReady：关注列表 24 小时内同步过或正在同步，不用再读。
  * 看作品标题时，昵称简介已命中（bioHits）的人不用再读作品。
  */
-export function estimateScan(people, { conditions, protectMutual, scanPosts }, settings, bioHits, listReady, now = Date.now() / 1000) {
+export function estimateScan(people, { conditions, days, protectMutual, scanPosts }, settings, bioHits, listReady, now = Date.now() / 1000) {
   const has = (key) => conditions.includes(key);
   const fresh = (at) => at > 0 && at <= now && now - at < DAY;
   const details = [0, 0];
@@ -98,6 +122,8 @@ export function estimateScan(people, { conditions, protectMutual, scanPosts }, s
     if (u.whitelisted || (protectMutual && u.mutual)) continue;
     const cached = fresh(u.profile_checked_at);
     const terminal = Boolean(u.canceled || u.banned);
+    // 旧版读作品会漏，那时读到的只能说明“没有停更”
+    const worksKept = fresh(u.works_checked_at) && Array.isArray(u.recent_posts) && (u.works_rev === 2 || now - (u.last_post_at ?? 0) <= days * DAY);
     const count = cached ? u.aweme_count : null;
     const needsProfile = ['zero', 'banned', 'canceled', 'muted'].some(has) || (has('inactive') && terminal);
     const profile = needsProfile && (!cached || !Array.isArray(u.profile_evidence) || (has('zero') && count == null && !terminal));
@@ -107,9 +133,9 @@ export function estimateScan(people, { conditions, protectMutual, scanPosts }, s
     const worksFirst = !['banned', 'canceled', 'muted'].some(has) && !terminal;
     // 缓存里没存过作品的要重读
     const needsTitles = has('bio') && scanPosts && !bioHits.has(u.sec_uid);
-    if ((has('inactive') || needsTitles) && (!fresh(u.works_checked_at) || !Array.isArray(u.recent_posts))) {
+    if ((has('inactive') || needsTitles) && !worksKept) {
       // 资料要重读时，读到之前不知道是否已注销、封禁或没有作品
-      if (profile && worksFirst && fresh(u.works_checked_at) && u.recent_posts?.length) least = most = 0;
+      if (profile && worksFirst && worksKept && u.recent_posts.length) least = most = 0;
       else if (profile) most++;
       else if (!terminal && count !== 0) {
         least++;

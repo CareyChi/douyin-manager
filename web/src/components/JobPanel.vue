@@ -24,7 +24,7 @@ const job = computed(() => shown.value.find((j) => j.id === picked.value) ?? cur
 
 const { items } = useJobResults(
   () => job.value?.id,
-  () => job.value?.status,
+  () => `${job.value?.status} ${job.value?.revision}`,
 );
 
 const handled = computed(() => job.value.done + job.value.failed);

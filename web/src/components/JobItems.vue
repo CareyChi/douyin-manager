@@ -1,20 +1,24 @@
 <script setup>
 // 逐条结果：定高行虚拟滚动
 import { computed, ref, watch } from 'vue';
-import { Check, ExternalLink } from '@lucide/vue';
+import { Check, ExternalLink, RotateCcw, ScanSearch } from '@lucide/vue';
 import LoadingPlaceholder from './LoadingPlaceholder.vue';
 import SegmentedControl from './SegmentedControl.vue';
 import StateView from './StateView.vue';
+import UiButton from './UiButton.vue';
 import UiImage from './UiImage.vue';
-import { openUser, selection } from '../stores.js';
+import { api } from '../api.js';
+import { evidenceLabel, loadSaved, ruleParams, rulesChanged, ruleText } from './cleanState.js';
+import { accounts, attempt, confirm, jobAction, openUser, retryJob, selection, toast } from '../stores.js';
 import { keepSelection } from '../motion.js';
-import { describe, formatTime, isUnknown, ITEM_STATUS } from './jobUtils.js';
+import { canRetry, describe, formatTime, isJobConnected, isUnknown, ITEM_STATUS } from './jobUtils.js';
 import { useFound } from './jobResults.js';
 
 const props = defineProps({
   job: { type: Object, required: true },
   items: Array,
   error: String,
+  now: { type: Number, default: 0 },
 });
 const emit = defineEmits(['retry-load', 'selectable']);
 
@@ -26,18 +30,20 @@ const filter = ref('all');
 const scroller = ref(null);
 const top = ref(0);
 
+const isHit = (item) => item.snapshot?.status === 'hit';
 const counts = computed(() => {
-  const out = { all: 0, done: 0, failed: 0, skipped: 0 };
+  const out = { all: 0, hit: 0, done: 0, failed: 0, skipped: 0 };
   for (const item of props.items ?? []) {
     out.all++;
     if (item.status in out) out[item.status]++;
+    if (isHit(item)) out.hit++;
   }
   return out;
 });
 const options = computed(() =>
-  [['all', '全部'], ['done', '成功'], ['failed', '失败'], ['skipped', '跳过']].map(([value, label]) => ({ value, label: `${label} ${counts.value[value]}` })),
+  [['all', '全部'], ...(props.job.type === 'scan' ? [['hit', '命中']] : []), ['done', '成功'], ['failed', '失败'], ['skipped', '跳过']].map(([value, label]) => ({ value, label: `${label} ${counts.value[value]}` })),
 );
-const rows = computed(() => (filter.value === 'all' ? (props.items ?? []) : (props.items ?? []).filter((i) => i.status === filter.value)));
+const rows = computed(() => (filter.value === 'all' ? (props.items ?? []) : (props.items ?? []).filter((i) => (filter.value === 'hit' ? isHit(i) : i.status === filter.value))));
 watch(filter, () => {
   top.value = 0;
   if (scroller.value) scroller.value.scrollTop = 0;
@@ -53,8 +59,8 @@ const view = computed(() =>
   slice.value.map((item) => {
     const info = describe(props.job, item, found(item));
     const unknown = isUnknown(item);
-    const reasons = item.snapshot?.reasons?.join('、');
-    const hit = item.snapshot?.status === 'hit';
+    const hit = isHit(item);
+    const reasons = hit ? (item.snapshot.evidence?.map(evidenceLabel) ?? item.snapshot.reasons ?? []).join('、') : '';
     return {
       item,
       info,
@@ -65,6 +71,32 @@ const view = computed(() =>
     };
   }),
 );
+// ---- 失败项重试、命中重新筛查 ----
+
+const retryable = computed(() => canRetry(props.job, props.now, isJobConnected(props.job, accounts.list)));
+const busy = ref(false);
+async function act(fn) {
+  busy.value = true;
+  await fn();
+  busy.value = false;
+}
+/** 按清理页现在选的条件重新判断这次扫描 */
+const rescreen = () => attempt(async () => {
+  const { id, account_id: owner, params, status } = props.job;
+  const next = ruleParams(loadSaved(owner), (await api.settings()).keywords ?? []);
+  if (!next.conditions.length) return toast('请先在清理页选择条件');
+  if (!rulesChanged(params, next)) return toast('清理条件没有变化');
+  const live = ['queued', 'running', 'paused'].includes(status);
+  const ok = await confirm({
+    title: '按最新条件重新筛查',
+    message: '用已有资料立即重新判断，资料不够的人会重新读取。',
+    facts: [['原条件', ruleText(params)], ['新条件', ruleText(next)], ...(live && params.autoUnfollow ? [['扫描完', '直接取关，不审核']] : [])],
+    confirmText: '重新筛查',
+    danger: live && Boolean(params.autoUnfollow),
+  });
+  if (ok && (await jobAction.update(id, next))) toast('已按最新条件重新筛查');
+});
+
 // ---- 取关记录可选中后重新关注 ----
 
 const refollowable = computed(() => props.job.type === 'unfollow');
@@ -96,7 +128,11 @@ function openPerson(row, event) {
   <StateView v-if="error && !items" compact kind="error" :message="error" @action="$emit('retry-load')" />
   <LoadingPlaceholder v-else-if="!items" variant="lines" :count="3" />
   <div v-else class="items">
-    <SegmentedControl v-model="filter" :options="options" label="结果筛选" />
+    <div class="bar">
+      <SegmentedControl v-model="filter" :options="options" label="结果筛选" />
+      <UiButton v-if="filter === 'failed' && retryable" size="sm" :icon="RotateCcw" :loading="busy" @click="act(() => retryJob(job))">重试失败项</UiButton>
+      <UiButton v-if="filter === 'hit'" size="sm" :icon="ScanSearch" :loading="busy" @click="act(rescreen)">重新筛查</UiButton>
+    </div>
     <p v-if="!rows.length" class="none muted">没有条目</p>
     <div v-else ref="scroller" class="scroller" tabindex="0" role="list" aria-label="逐条结果" :style="{ height: `${height}px` }" @scroll.passive="top = $event.target.scrollTop" @mousedown="keepSelection">
       <div class="space" :style="{ height: `${rows.length * ROW}px` }">
@@ -135,6 +171,12 @@ function openPerson(row, event) {
 </template>
 
 <style scoped>
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3);
+}
 .items {
   display: grid;
   gap: var(--s3);

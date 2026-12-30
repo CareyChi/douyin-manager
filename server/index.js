@@ -10,7 +10,7 @@ import { openDb } from './db.js';
 import { createQueue } from './jobs.js';
 import { registerSync } from './sync.js';
 import { listCleanups, cleanupDetail, exportCleanups, importCleanups, collectedAuthors, deleteCleanup, startCleanupUnfollow, startCleanupUncollect, startCleanupRefollow } from './cleanups.js';
-import { registerClean } from './clean.js';
+import { recheckOldWorks, reviseScan, registerClean } from './clean.js';
 import { registerWrites } from './douyin.js';
 
 const {version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
@@ -18,7 +18,7 @@ const DIST=path.resolve(import.meta.dirname,'../dist');
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon','.woff2':'font/woff2'};
 const clients=new Set();
 const defaults={theme:'system',keywords:[],browser_path:'',
-  writeMinSeconds:2.5,writeMaxSeconds:4,writeBatchSize:0,writeBatchRestSeconds:0,writeDailyLimit:0,
+  writeMinSeconds:2,writeMaxSeconds:4,writeBatchSize:0,writeBatchRestSeconds:0,writeDailyLimit:0,
   readPageMinSeconds:1.5,readPageMaxSeconds:2.5,readDetailMinSeconds:1.5,readDetailMaxSeconds:2.5,readRestEvery:0,readRestSeconds:900};
 export function emit(type,data){
   if(!['account','job','job-item','scan-hit'].includes(type)) throw Error('未知事件');
@@ -94,6 +94,7 @@ export async function createApp({demo=false,port=5178,dataDir=process.env.DM_DAT
   const worlds=new Map(), waiting=new Set(), watching=new Set();
   const queue=createQueue({db,emit,getSession,demo,dataDir,onSessionInvalid:async(id,e)=>{if(await invalidate(id,e)===false)throw Error('浏览器窗口未能弹出');}});
   registerSync(queue);registerClean(queue);registerWrites(queue);
+  recheckOldWorks(db);
   // 返回 false 表示需要用户处理但窗口没能弹出，下次重新连接会再试。
   async function invalidate(id,e,s=sessions.get(id)){
     if(closing || !s || sessions.get(id)!==s)return;
@@ -292,7 +293,7 @@ export async function createApp({demo=false,port=5178,dataDir=process.env.DM_DAT
       if(p==='/api/jobs'&&m==='GET')return ok(queue.list({...q}).rows);
       r=/^\/api\/jobs\/([^/]+)(?:\/(pause|resume|cancel|retry|skip-cooldown))?$/.exec(p);
       if(r){if(!r[2]&&m==='GET'){const j=queue.get(r[1]);if(!j)throw err(404,'任务不存在');return ok(j);}
-        if(!r[2]&&m==='PUT'){account(queue.get(r[1]).account_id);return ok(queue.update(r[1],(await bodyOf(req)).params));}
+        if(!r[2]&&m==='PUT'){account(queue.get(r[1]).account_id);const {params}=await bodyOf(req);valid(isObj(params));return ok(await reviseScan(db,queue,r[1],params));}
         if(r[2]&&m==='POST'){account(queue.get(r[1]).account_id);return ok(await queue[r[2]==='skip-cooldown'?'skipCooldown':r[2]](r[1]));}}
       if(p==='/api/export'&&m==='GET'){const a=account(q.account);valid(['following','follower','work','like','collect','watchlater'].includes(q.kind));
         const data=await (await import('./sync.js')).exportCsv(db,a.id,q.kind,q);res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="'+q.kind+'.csv"','Cache-Control':'no-store'});return res.end(data);}

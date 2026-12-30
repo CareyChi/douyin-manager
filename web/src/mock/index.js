@@ -47,7 +47,7 @@ const settings = {
   theme: localStorage.getItem('theme') ?? 'system',
   keywords: [],
   browser_path: '',
-  writeMinSeconds: 2.5,
+  writeMinSeconds: 2,
   writeMaxSeconds: 4,
   writeBatchSize: 0,
   writeBatchRestSeconds: 0,

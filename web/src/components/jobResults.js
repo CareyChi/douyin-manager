@@ -3,7 +3,7 @@
 import { onScopeDispose, reactive, ref, shallowRef, watch } from 'vue';
 import { api, on } from '../api.js';
 
-/** jobId、status 为取值函数；任务状态变化时重读（取消、重试不逐条推送） */
+/** jobId、status 为取值函数；status 变化时重读（取消、重试、改条件不逐条推送） */
 export function useJobResults(jobId, status, { onRefresh } = {}) {
   const items = shallowRef(null);
   const error = ref('');

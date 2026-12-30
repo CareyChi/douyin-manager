@@ -70,6 +70,8 @@ export function useCleanItems(job) {
     },
     { immediate: true, flush: 'sync' },
   );
+  // 途中重试、改条件会成批改动结果
+  watch(() => job.value?.revision, (next, before) => next !== before && job.value?.id === id && id && fetchDetail());
   // 准备完成、结束时各补读一次。数据源分开写：任务每次推送都是新对象，合成一个数组会次次触发
   watch(
     [() => job.value?.id, () => job.value?.total > 0, () => job.value?.status],

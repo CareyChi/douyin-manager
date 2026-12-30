@@ -117,6 +117,8 @@ export const listFollowers = (s,opt) => listPeople(s,opt,true);
 async function works(s,{sec_uid,cursor=0,count=20},liked) {
   const q = {sec_user_id:sec_uid,max_cursor:cursor,count};
   if (liked) q.min_cursor = 0;
+  // 网页自带的参数；不带时抖音会漏掉一部分作品，甚至整页为空却说还有下一页。
+  else q.publish_video_strategy_type = 2;
   return page(await requestChecked(s,'GET', liked ? '/aweme/favorite/' : '/aweme/post/',{query:q}),['aweme_list'],'max_cursor',a=>itemRow(a,s.isDemo===true));
 }
 export const listWorks = (s,opt) => works(s,opt,false);

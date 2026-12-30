@@ -7,7 +7,7 @@ import { account, accounts, closeUser, confirm, connectAccount, dismissConfirm, 
 import { captureSubmission } from '../submission.js';
 import { formatDuration, formatNumber } from '../format.js';
 import { chooseAccount } from '../components/connectFlow.js';
-import { CONDITIONS, byCondition, codesOf, collectedOf, estimateWrite, keptIds, startRefollow, tintOf } from '../components/cleanState.js';
+import { byCondition, codesOf, collectedOf, conditionLabel, estimateWrite, evidenceLabel, keptIds, startRefollow, tintOf } from '../components/cleanState.js';
 import { files, pickExport, pickImport } from '../components/taskEntry.js';
 import CleanReview from '../components/CleanReview.vue';
 import HistoryRun from '../components/HistoryRun.vue';
@@ -29,7 +29,7 @@ const busy = ref(false);
 const outcomes = { done: '已取关', failed: '取关失败', skipped: '跳过', pending: '未执行', kept: '保留', refollowed: '已重新关注' };
 const stamp = t => t ? new Date(t * 1000).toLocaleString('zh-CN', { hour12: false }) : '—';
 const phase = r => r.status === 'canceled' ? '扫描已取消' : r.status === 'failed' ? (r.processed < r.total ? '扫描中断' : '扫描有失败项') : '';
-const labels = r => r.conditions.map(c => CONDITIONS[c].short);
+const labels = r => r.conditions.map(c => conditionLabel(c, r.params));
 const sameSource = r => Boolean(r && account.value?.sec_uid && account.value.sec_uid === r.account.sec_uid);
 // 新建和继续操作还要求账号在线；已有任务掉线时照常显示。
 const sameLogin = r => sameSource(r) && online.value;
@@ -73,7 +73,7 @@ const markLabel = { clear: '未命中', protected: '已保护', todo: '未检查
 const dotStatus = computed(() => new Map(dots.value));
 function describe(id) {
   const u = picks.value.get(id);
-  return u ? [u.nickname, codesOf(u).map(c => CONDITIONS[c].short).join('、'), outcomes[u.outcome]].filter(Boolean).join(' · ') : unknown.value.get(id)?.nickname ?? markLabel[dotStatus.value.get(id)] ?? '';
+  return u ? [u.nickname, u.evidence.map(evidenceLabel).join('、'), outcomes[u.outcome]].filter(Boolean).join(' · ') : unknown.value.get(id)?.nickname ?? markLabel[dotStatus.value.get(id)] ?? '';
 }
 const canOpen = id => !external.value && Boolean(owner.value) && (picks.value.has(id) || unknown.value.has(id));
 function dot(id) {
@@ -84,7 +84,6 @@ const parameters = computed(() => {
   if (!p) return [];
   const out = [r.mode === 'all' ? '同时满足' : '满足任一', p.protectMutual ? '保护互关' : '不保护互关'];
   if (r.conditions.includes('inactive')) out.push('未更新超过 ' + p.days + ' 天');
-  if (r.conditions.includes('lowFollowers')) out.push('粉丝少于 ' + p.minFollowers);
   if (r.conditions.includes('bio')) out.push('灵敏度：' + ({ strict:'只找明显的', standard:'标准', broad:'尽量多找', high:'尽量多找', low:'只找明显的' }[p.sensitivity] ?? p.sensitivity), p.scanPosts ? '检查作品标题' : '不查作品标题');
   if (r.conditions.includes('keyword')) out.push('关键词：' + (p.customKeywords?.join('、') || '无'));
   return out;
@@ -343,7 +342,7 @@ const actions = computed(() => condition.value === 'unknown' || run.value ? [] :
         <li v-for="r in records.slice(0,limit)" :key="r.id">
           <RouterLink class="record-link" :to="toRecord(r.id)">
             <span class="record-title"><strong>{{ stamp(r.created_at) }}</strong><span v-if="r.imported" class="tag">导入 · {{ r.account.nickname || '未命名账号' }}</span><span v-if="phase(r)" class="tag">{{ phase(r) }}</span></span>
-            <span class="conditions"><span v-for="key in r.conditions" :key="key" class="tag">{{ CONDITIONS[key].short }}</span></span>
+            <span class="conditions"><span v-for="key in r.conditions" :key="key" class="tag">{{ conditionLabel(key, r.params) }}</span></span>
             <span class="numbers">已查 {{ formatNumber(r.processed) }} / {{ formatNumber(r.total) }} · 命中 {{ r.hits }} · 已取关 {{ r.unfollowed }} · 失败 {{ r.failed }}</span>
           </RouterLink>
           <UiButton v-if="r.imported" :icon="Trash2" size="sm" variant="ghost" :label="'删除导入记录：' + stamp(r.created_at)" :disabled="busy" @click="remove(r)" />
@@ -378,7 +377,7 @@ const actions = computed(() => condition.value === 'unknown' || run.value ? [] :
             <label v-else>执行结果 <select v-model="outcome" :disabled="condition === 'unknown'"><option value="all">全部结果</option><option v-for="(label,key) in outcomes" :key="key" :value="key">{{ label }}</option></select></label>
             <span v-if="auditing" class="aux">已选 {{ formatNumber(selection.size) }} 人，可按原因筛选后调整</span>
           </div>
-          <CleanReview history :auditing="auditing" :blocked="blocked" :can-follow="canFollow" :external="external" :outcomes="outcomes" :hits="hits" :shown="shown" :unknown="record.unknown_list" :conditions="record.conditions" :outcome="outcome" v-model:filter="condition" @hover="hover = $event"/>
+          <CleanReview history :params="record.params" :auditing="auditing" :blocked="blocked" :can-follow="canFollow" :external="external" :outcomes="outcomes" :hits="hits" :shown="shown" :unknown="record.unknown_list" :conditions="record.conditions" :outcome="outcome" v-model:filter="condition" @hover="hover = $event"/>
         </div>
       </div>
     </template>

@@ -1,12 +1,14 @@
 <script setup>
 // 各清理条件的命中人数，圆点颜色与点阵一致。
-import { CONDITIONS, conditionColor } from './cleanState.js';
+import { conditionColor, conditionLabel } from './cleanState.js';
 import AnimatedNumber from './AnimatedNumber.vue';
 
 defineProps({
   /** [{key, count}] */
   rows: { type: Array, required: true },
   label: { type: String, required: true },
+  /** 扫描参数，用来显示阈值 */
+  params: Object,
 });
 </script>
 
@@ -14,7 +16,7 @@ defineProps({
   <ul class="tally" :aria-label="label">
     <li v-for="r in rows" :key="r.key" :class="{ zero: !r.count }">
       <i class="tint" :style="{ background: conditionColor(r.key) }" aria-hidden="true" />
-      <span>{{ CONDITIONS[r.key].short }}</span>
+      <span>{{ conditionLabel(r.key, params) }}</span>
       <strong><AnimatedNumber :value="r.count" /></strong>
     </li>
   </ul>

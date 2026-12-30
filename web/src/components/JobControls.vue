@@ -4,9 +4,9 @@ import { computed, ref } from 'vue';
 import { RouterLink } from 'vue-router';
 import { Link2, Pause, Play, RotateCcw, TimerOff, X } from '@lucide/vue';
 import UiButton from './UiButton.vue';
-import { accounts, confirm, connectAccount, jobAction } from '../stores.js';
+import { accounts, confirm, connectAccount, jobAction, retryJob } from '../stores.js';
 import { JOB_LABELS } from '../format.js';
-import { ACTIVE, isCooling, isJobConnected, pauseReason } from './jobUtils.js';
+import { ACTIVE, canRetry, isCooling, isJobConnected, pauseReason } from './jobUtils.js';
 
 const props = defineProps({
   job: { type: Object, required: true },
@@ -17,14 +17,7 @@ const busy = ref('');
 const connected = computed(() => isJobConnected(props.job, accounts.list));
 const reason = computed(() => pauseReason(props.job, props.now, connected.value));
 const active = computed(() => ACTIVE.includes(props.job.status));
-// 与后端一致：暂停中的任务须没有待处理项才能重试；retryable 不含结果未知的条目
-const canRetry = computed(() => {
-  const { status, total, done, failed, retryable } = props.job;
-  if (status === 'running' || status === 'queued') return false;
-  if (status === 'paused' && total > done + failed) return false;
-  if (status === 'failed' && !total && !done) return true;
-  return retryable > 0;
-});
+const retryable = computed(() => canRetry(props.job, props.now, connected.value));
 
 async function act(key, fn) {
   busy.value = key;
@@ -61,7 +54,7 @@ async function cancel() {
         <RouterLink v-if="reason.settings" to="/settings" class="link">调整上限</RouterLink>
       </template>
       <UiButton v-else-if="active" size="sm" :icon="Pause" :loading="busy === 'pause'" @click="act('pause', () => jobAction.pause(job.id))">暂停</UiButton>
-      <UiButton v-if="canRetry" size="sm" :icon="RotateCcw" :disabled="isCooling(job, now)" :loading="busy === 'retry'" @click="act('retry', () => jobAction.retry(job.id))">重试失败项</UiButton>
+      <UiButton v-if="retryable" size="sm" :icon="RotateCcw" :disabled="isCooling(job, now)" :loading="busy === 'retry'" @click="act('retry', () => retryJob(job))">重试失败项</UiButton>
       <UiButton v-if="active" variant="ghost" size="sm" :icon="X" :loading="busy === 'cancel'" @click="cancel">取消任务</UiButton>
       <slot />
     </div>

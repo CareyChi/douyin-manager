@@ -6,7 +6,7 @@ import HighlightText from './HighlightText.vue';
 import LoadMore from './LoadMore.vue';
 import UiButton from './UiButton.vue';
 import UiImage from './UiImage.vue';
-import { CONDITIONS, conditionColor } from './cleanState.js';
+import { CONDITIONS, conditionColor, conditionLabel, evidenceLabel } from './cleanState.js';
 import { openUser, selection } from '../stores.js';
 import { formatAgo, formatDate, formatNumber } from '../format.js';
 import { keepSelection, useLeavePin } from '../motion.js';
@@ -32,6 +32,8 @@ const props = defineProps({
   filter: { type: String, required: true },
   /** 本次扫描勾选的条件键 */
   conditions: { type: Array, required: true },
+  /** 扫描参数，用来显示阈值 */
+  params: Object,
 });
 const emit = defineEmits(['update:filter', 'whitelist', 'hover', 'retry']);
 
@@ -42,7 +44,7 @@ const tabs = computed(() => {
     { key: 'all', label: '全部', count: props.hits.length },
     ...Object.keys(CONDITIONS)
       .filter((key) => props.conditions.includes(key))
-      .map((key) => ({ key, label: CONDITIONS[key].short, count: count.get(key) ?? 0 })),
+      .map((key) => ({ key, label: conditionLabel(key, props.params), count: count.get(key) ?? 0 })),
     ...((props.history || props.unknown.length) ? [{ key: 'unknown', label: '未能判断', count: props.unknown.length }] : []),
   ];
 });
@@ -232,7 +234,7 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
               <p v-if="history && !u.evidence.length && u.reasons.length" class="bio">{{ u.reasons.join('、') }}</p>
               <dl class="evidence">
                 <div v-for="e in u.evidence" :key="e.code" class="line">
-                  <dt><span class="tag"><i class="tint" :style="{ background: conditionColor(e.code) }" aria-hidden="true" />{{ CONDITIONS[e.code].short }}</span></dt>
+                  <dt><span class="tag"><i class="tint" :style="{ background: conditionColor(e.code) }" aria-hidden="true" />{{ evidenceLabel(e) }}</span></dt>
                   <dd v-if="e.quotes">
                     <p v-for="q in quotesOf(u, e)" :key="q.key" class="quote">
                       <span class="source">{{ SOURCES[q.source] }}<template v-if="q.created_at">（{{ formatDate(q.created_at) }}）</template>：</span>

@@ -1,11 +1,11 @@
 <script setup>
 // 条件已设好，等关注同步完自动开始扫描。
 import { computed } from 'vue';
-import { RefreshCw, ScanSearch, X } from '@lucide/vue';
+import { RefreshCw, ScanSearch, SlidersHorizontal, X } from '@lucide/vue';
 import ProgressBar from './ProgressBar.vue';
 import UiButton from './UiButton.vue';
 import UiSwitch from './UiSwitch.vue';
-import { CONDITIONS } from './cleanState.js';
+import { conditionLabel } from './cleanState.js';
 import { pickSync } from './syncPicker.js';
 import { formatNumber } from '../format.js';
 
@@ -18,7 +18,7 @@ const props = defineProps({
   /** 正在保存“直接取关”的改动 */
   changing: Boolean,
 });
-defineEmits(['now', 'back', 'change']);
+defineEmits(['now', 'back', 'change', 'edit']);
 
 const progress = computed(() => props.sync?.progress?.following ?? null);
 const hint = computed(() => {
@@ -38,7 +38,7 @@ const joiner = computed(() => (props.job.params.mode === 'all' ? '同时满足' 
     <p v-if="progress" class="aux">已读 {{ formatNumber(progress.read) }}<template v-if="progress.total"> / {{ formatNumber(progress.total) }}</template></p>
     <p class="aux joiner">{{ joiner }}</p>
     <ul class="picked">
-      <li v-for="key in job.params.conditions" :key="key"><span class="swipe is-on">{{ CONDITIONS[key].short }}</span></li>
+      <li v-for="key in job.params.conditions" :key="key"><span class="swipe is-on">{{ conditionLabel(key, job.params) }}</span></li>
     </ul>
     <div class="options">
       <UiSwitch :disabled="changing" :model-value="Boolean(job.params.autoUnfollow)" @update:model-value="$emit('change', { autoUnfollow: $event })">扫描完直接取关<span class="aux">（不审核）</span></UiSwitch>
@@ -47,6 +47,7 @@ const joiner = computed(() => (props.job.params.mode === 'all' ? '同时满足' 
     <div class="controls">
       <UiButton v-if="!sync" variant="solid" :icon="RefreshCw" @click="pickSync('/following')">同步</UiButton>
       <UiButton :icon="ScanSearch" :disabled="!read || changing" @click="$emit('now')">先扫描已读到的</UiButton>
+      <UiButton :icon="SlidersHorizontal" :disabled="changing" @click="$emit('edit')">改条件</UiButton>
       <UiButton variant="ghost" :icon="X" @click="$emit('back')">取消等待</UiButton>
     </div>
   </div>

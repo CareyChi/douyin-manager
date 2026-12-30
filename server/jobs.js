@@ -7,7 +7,7 @@ const finalStates = new Set(['done','failed','canceled']);
 const localDay = () => new Date().toLocaleDateString('sv-SE');
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const options = {
-  writeMinSeconds:2.5, writeMaxSeconds:4, writeBatchSize:0, writeBatchRestSeconds:0, writeDailyLimit:0,
+  writeMinSeconds:2, writeMaxSeconds:4, writeBatchSize:0, writeBatchRestSeconds:0, writeDailyLimit:0,
   readPageMinSeconds:1.5, readPageMaxSeconds:2.5, readDetailMinSeconds:1.5, readDetailMaxSeconds:2.5,
   readRestEvery:0, readRestSeconds:900,
 };
@@ -29,8 +29,10 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
   // eta：预计完成时刻（秒），进行中且已有速度时才有。按最近 5 分钟的实际速度推算，每次开始或继续都重新计，不含暂停。
   // waiting：还在等前提条件（如列表同步完）的排队任务。
   const held = new Set();
+  // revision：结果被成批改动（途中重试、改条件）时加一，页面据此重读逐条结果。
+  const revisions = new Map(), bump = id => revisions.set(id,(revisions.get(id)??0)+1);
   const meters = new Map(), WINDOW = 300e3;
-  const publicJob=r=>r&&({...r,params:JSON.parse(r.params),progress:JSON.parse(r.progress??'null'),eta:r.status==='running'?meters.get(r.id)?.eta??null:null,waiting:r.status==='queued'&&held.has(r.id)});
+  const publicJob=r=>r&&({...r,params:JSON.parse(r.params),progress:JSON.parse(r.progress??'null'),eta:r.status==='running'?meters.get(r.id)?.eta??null:null,waiting:r.status==='queued'&&held.has(r.id),revision:revisions.get(r.id)??0});
   function meter(id,unit) {
     const m={unit,done:0,eta:null,marks:[{at:Date.now(),done:0}]};
     meters.set(id,m); return m;
@@ -160,14 +162,23 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
     setState(j.id,'cooldownUntil',null);
     return j.resume_at?resume(j.id):event(j.id);
   }
-  // 任务结束前修改处理器允许中途改的参数（handler.editable），其余参数开始后不变。
+  // 修改处理器允许改的参数：handler.editable 只在结束前，handler.rules 结束后也可以，其余参数开始后不变。
   function update(id,patch) {
     const j=row(id), h=handlers.get(j.type);
-    if(!isObject(patch) || !Object.keys(patch).length || Object.keys(patch).some(k=>!h?.editable?.includes(k))) throw taskError('任务参数无效');
-    if(closed || finalStates.has(j.status)) throw taskError('任务已结束，不能再修改',409);
-    const params={...j.params,...patch};
-    sql('UPDATE jobs SET params=? WHERE id=?').run(JSON.stringify(h.freezeParams?.(params,db)??params),j.id);
-    return event(j.id);
+    if(!isObject(patch) || !Object.keys(patch).length || Object.keys(patch).some(k=>!h?.editable?.includes(k)&&!h?.rules?.includes(k))) throw taskError('任务参数无效');
+    const ended=finalStates.has(j.status);
+    if(closed || ended&&(workers.has(j.id)||Object.keys(patch).some(k=>!h.rules?.includes(k)))) throw taskError('任务已结束，不能再修改',409);
+    // 已结束的扫描由用户审核，重新判断后不再沿用“直接取关”。
+    let params={...j.params,...patch,...(ended&&j.params.autoUnfollow?{autoUnfollow:false}:{})};
+    params=h.freezeParams?.(params,db)??params;
+    db.tx(()=>{
+      sql('UPDATE jobs SET params=? WHERE id=?').run(JSON.stringify(params),j.id);
+      if(h.changed?.({db,job:{...j,params},before:j.params})){
+        recount(j.id);bump(j.id);
+        if(ended&&sql("SELECT 1 FROM job_items WHERE job_id=? AND status='pending' LIMIT 1").get(j.id)) setStatus(j.id,'queued');
+      }
+    });
+    const out=event(j.id); schedule(); return out;
   }
   function cancel(id) {
     const j=row(id);
@@ -181,6 +192,18 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
   }
   function retry(id) {
     const j=row(id);
+    // 途中重试（handler.retryLive）：失败项退回待执行，它们排在剩余项前面，做完再接着做剩余的。
+    if(handlers.get(j.type)?.retryLive && !closed && ['running','queued','paused'].includes(j.status)){
+      if(j.state.cooldownUntil>now()) throw taskError('限流冷却尚未结束',409);
+      if(!j.failed) throw taskError('没有失败项',409);
+      disarm(j.id);
+      db.tx(()=>{
+        sql("UPDATE job_items SET status='pending',message=NULL,done_at=NULL,snapshot=NULL WHERE job_id=? AND status='failed'").run(j.id);
+        recount(j.id); bump(j.id);
+        if(j.status==='paused') setStatus(j.id,'queued');
+      });
+      const out=event(j.id); schedule(); return out;
+    }
     if(closed || workers.has(j.id) || !['failed','done','canceled','paused'].includes(j.status)) throw taskError('当前状态不能重试',409);
     if(j.state.cooldownUntil>now()) throw taskError('限流冷却尚未结束',409);
     // 准备阶段失败时没有条目；已准备好的任务只重试失败项，不重做已成功或已取消项。

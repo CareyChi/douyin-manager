@@ -464,6 +464,13 @@ export const jobAction = {
   cancel: (id) => attempt(() => applyJobRequest(() => api.cancelJob(id))),
   retry: (id) => attempt(() => applyJobRequest(() => api.retryJob(id))),
 };
+/** 扫描途中重试：后端先做失败的，做完接着扫描剩下的 */
+export async function retryJob(job) {
+  const live = ACTIVE.includes(job.status);
+  const ok = await jobAction.retry(job.id);
+  if (ok && live) toast('先重试失败的，完成后接着扫描');
+  return ok;
+}
 
 // ---- 白名单 ----
 

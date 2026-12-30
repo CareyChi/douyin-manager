@@ -1,19 +1,19 @@
 <script setup>
 // 第二步：扫描进度与刚命中的人。
 import { computed } from 'vue';
-import { Pause, Play, X } from '@lucide/vue';
+import { Pause, Play, SlidersHorizontal, X } from '@lucide/vue';
 import AnimatedNumber from './AnimatedNumber.vue';
 import ConditionTally from './ConditionTally.vue';
 import ProgressBar from './ProgressBar.vue';
 import UiButton from './UiButton.vue';
 import UiImage from './UiImage.vue';
 import UiSwitch from './UiSwitch.vue';
-import { codesOf, shortReason, tally } from './cleanState.js';
-import { accounts, connectAccount, confirm, jobAction, openUser } from '../stores.js';
+import { codesOf, evidenceLabel, tally } from './cleanState.js';
+import { accounts, connectAccount, confirm, jobAction, openUser, retryJob } from '../stores.js';
 import { formatDuration, formatNumber } from '../format.js';
 
 import { useNow } from './jobResults.js';
-import { isJobConnected, syncProgress, timeLeft } from './jobUtils.js';
+import { canRetry, isJobConnected, syncProgress, timeLeft } from './jobUtils.js';
 
 const props = defineProps({
   /** 正在保存开关的改动 */
@@ -24,7 +24,7 @@ const props = defineProps({
   processed: { type: Number, default: 0 },
   unknown: { type: Number, default: 0 },
 });
-defineEmits(['change']);
+defineEmits(['change', 'edit']);
 
 const connected = computed(() => isJobConnected(props.job, accounts.list));
 const title = computed(() => {
@@ -73,13 +73,13 @@ const resumeIn = computed(() => {
       <span class="swipe is-on"><AnimatedNumber :value="hits.length" /></span>
       <span class="unit">人命中</span>
     </p>
-    <ConditionTally class="tally" :rows="perCondition" label="各条件命中人数" />
+    <ConditionTally class="tally" :rows="perCondition" :params="job.params" label="各条件命中人数" />
 
     <ProgressBar :value="reading ? reading.read : processed" :max="(reading ? reading.total : job.total) || 1" :paused="job.status !== 'running'" label="扫描进度" />
     <p class="progress aux">
       <span v-if="job.total">已查 {{ formatNumber(processed) }} / {{ formatNumber(job.total) }}</span>
       <span v-else-if="reading">已读 {{ formatNumber(reading.read) }} / {{ formatNumber(reading.total) }}</span>
-      <span v-if="unknown">未能判断 {{ formatNumber(unknown) }}</span>
+      <span v-if="unknown">未能判断 {{ formatNumber(unknown) }}<UiButton v-if="canRetry(job, now, connected)" variant="ghost" size="sm" @click="retryJob(job)">重试</UiButton></span>
       <span>{{ remaining || resumeIn }}</span>
     </p>
     <p v-if="job.status === 'paused' && job.message && job.message !== '已暂停'" class="message" role="status">{{ job.message }}</p>
@@ -88,6 +88,7 @@ const resumeIn = computed(() => {
       <UiButton v-if="job.status === 'paused' && !connected" @click="connectAccount(job.account_id)">重新连接</UiButton>
         <UiButton v-if="job.status === 'paused'" :disabled="!connected" variant="solid" :icon="Play" @click="jobAction.resume(job.id)">继续</UiButton>
       <UiButton v-else :icon="Pause" @click="jobAction.pause(job.id)">暂停</UiButton>
+      <UiButton :icon="SlidersHorizontal" :disabled="changing" @click="$emit('edit')">改条件</UiButton>
       <UiButton variant="ghost" :icon="X" @click="cancel">取消扫描</UiButton>
     </div>
 
@@ -103,7 +104,7 @@ const resumeIn = computed(() => {
         </button>
         <span class="who">
           <strong class="ellipsis">{{ u.nickname }}</strong>
-          <span class="aux ellipsis">{{ u.reasons.map(shortReason).join(' · ') }}</span>
+          <span class="aux ellipsis">{{ u.evidence.map(evidenceLabel).join(' · ') }}</span>
         </span>
       </li>
     </TransitionGroup>
@@ -139,6 +140,11 @@ h2 {
   gap: var(--s4);
   min-height: 18px;
   margin-top: var(--s2);
+}
+.progress .btn {
+  height: auto;
+  margin-left: var(--s1);
+  padding: 0 var(--s1);
 }
 .message {
   margin-top: var(--s2);

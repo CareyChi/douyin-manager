@@ -14,7 +14,7 @@ import ScanMatrix from '../components/ScanMatrix.vue';
 import StateView from '../components/StateView.vue';
 import UiButton from '../components/UiButton.vue';
 import UiSwitch from '../components/UiSwitch.vue';
-import { CONDITIONS, byCondition, codesOf, collectedOf, estimateScan, estimateWrite, keptIds, loadSaved, persist, saveKept, previewer, review, shortReason, tally, tintOf, wordListError } from '../components/cleanState.js';
+import { CONDITIONS, byCondition, codesOf, collectedOf, estimateScan, estimateWrite, keptIds, loadSaved, persist, saveKept, previewer, review, conditionLabel, evidenceLabel, ruleParams, rulesChanged, tally, tintOf, wordListError } from '../components/cleanState.js';
 import { pickExport, pickImport } from '../components/taskEntry.js';
 import { useCleanItems } from '../components/cleanItems.js';
 import { BULK, captureSubmission, readPages } from '../submission.js';
@@ -99,7 +99,11 @@ async function loadSettings() {
 const saved = reactive(loadSaved(accountId.value));
 /** 临时改过的补充词，只用于本次扫描 */
 const editedWords = ref(null);
-const words = computed(() => editedWords.value ?? settings.value?.keywords ?? []);
+/** 正在改已开始的扫描时用的另一份条件，应用后才写回 */
+const editDraft = ref(null);
+const draft = computed(() => editDraft.value ?? saved);
+const words = computed(() => editDraft.value?.keywords ?? editedWords.value ?? settings.value?.keywords ?? []);
+const setWords = (list) => (editDraft.value ? (editDraft.value.keywords = list) : (editedWords.value = list));
 watch(saved, () => accountId.value != null && persist(accountId.value, saved), { deep: true });
 
 // ---- 任务 ----
@@ -184,7 +188,17 @@ const current = computed(() => {
 });
 /** 不影响当前任务，另选条件新建一个扫描 */
 const adding = computed(() => route.query.new !== undefined);
-const stage = computed(() => (adding.value ? 'setup' : current.value));
+/** 改当前扫描的条件 */
+const editing = computed(() => route.query.edit !== undefined && ['scan', 'review'].includes(current.value));
+const stage = computed(() => (adding.value || editing.value ? 'setup' : current.value));
+watch([editing, () => scanJob.value?.id], ([on]) => {
+  if (!on) {
+    editDraft.value = null;
+    return;
+  }
+  const { conditions, mode, days, minFollowers, protectMutual, customKeywords, sensitivity, scanPosts } = { ...saved, ...scanJob.value.params };
+  editDraft.value = { conditions: [...conditions], mode, days, minFollowers, protectMutual, customKeywords: [...customKeywords], sensitivity, scanPosts, keywords: [...(scanJob.value.params.keywords ?? [])] };
+}, { immediate: true, flush: 'sync' });
 
 // ---- 扫描结果 ----
 
@@ -285,7 +299,7 @@ watch(
     review.active = reviewing.value;
     review.account = accountId.value;
     review.users = new Map(hits.value.map((u) => [u.sec_uid, u]));
-    review.reasons = new Map(hits.value.map((u) => [u.sec_uid, u.reasons]));
+    review.reasons = new Map(hits.value.map((u) => [u.sec_uid, u.evidence.map((e) => (e.code === 'lowFollowers' ? evidenceLabel(e) : e.reason))]));
   },
   { immediate: true },
 );
@@ -298,7 +312,7 @@ const previewHits = shallowRef({ bio: new Set(), keyword: new Set() });
 const previewPending = ref(false);
 const previewError = ref('');
 watch(
-  [stage, loaded, words, () => saved.customKeywords, () => saved.sensitivity],
+  [stage, loaded, words, () => draft.value.customKeywords, () => draft.value.sensitivity],
   ([at, users, extra, custom, sensitivity], _, cleanup) => {
     previewHits.value = { bio: new Set(), keyword: new Set() };
     previewPending.value = false;
@@ -328,23 +342,23 @@ watch(
   },
   { immediate: true },
 );
-const preview = computed(() => previewer({ days: saved.days, minFollowers: saved.minFollowers, bioHits: previewHits.value.bio, keywordHits: previewHits.value.keyword }));
+const preview = computed(() => previewer({ days: draft.value.days, minFollowers: draft.value.minFollowers, bioHits: previewHits.value.bio, keywordHits: previewHits.value.keyword }));
 const codes = computed(() => new Map(people.value.map((u) => [u.sec_uid, preview.value(u)])));
-const isProtected = (u) => u.whitelisted || (saved.protectMutual && u.mutual);
+const isProtected = (u) => u.whitelisted || (draft.value.protectMutual && u.mutual);
 const counts = computed(() => {
   const result = Object.fromEntries(Object.keys(CONDITIONS).map((k) => [k, 0]));
   for (const u of people.value) if (!isProtected(u)) for (const key of codes.value.get(u.sec_uid)) result[key]++;
   return result;
 });
 const matched = computed(() => {
-  const chosen = saved.conditions;
+  const chosen = draft.value.conditions;
   const result = new Set();
   if (!chosen.length) return result;
   for (const u of people.value) {
     if (isProtected(u)) continue;
     const found = codes.value.get(u.sec_uid);
     const test = (key) => found.includes(key);
-    if (saved.mode === 'all' ? chosen.every(test) : chosen.some(test)) result.add(u.sec_uid);
+    if (draft.value.mode === 'all' ? chosen.every(test) : chosen.some(test)) result.add(u.sec_uid);
   }
   return result;
 });
@@ -354,7 +368,7 @@ const whitelistCount = computed(() => people.value.filter((u) => u.whitelisted).
 const followingSync = computed(() => activeJobs.value.find((j) => j.type === 'sync' && j.account_id === accountId.value &&
   (j.params?.kinds ?? ['following']).includes('following') && !j.progress?.following?.done) ?? null);
 const listReady = computed(() => Boolean(followingSync.value) || Date.now() / 1000 - (account.value?.following_synced_at ?? 0) < 86400);
-const estimate = computed(() => (settings.value && saved.conditions.length ? estimateScan(people.value, saved, settings.value, previewHits.value.bio, listReady.value) : null));
+const estimate = computed(() => (!editing.value && settings.value && saved.conditions.length ? estimateScan(people.value, saved, settings.value, previewHits.value.bio, listReady.value) : null));
 // 名单可能上万人，隔一会儿补一次
 let quietAt = 0;
 watch(() => dataGrowth(accountId.value, 'following'), () => {
@@ -407,11 +421,11 @@ async function scanNow() {
   await startScan(params);
 }
 
-const confirmDirect = ({ conditions, mode, protectMutual, uncollect: also }, confirmText) =>
+const confirmDirect = ({ conditions, mode, minFollowers, protectMutual, uncollect: also }, confirmText) =>
   confirm({
     title: '扫描完直接取关',
     message: '命中的人不经审核直接取关，判断可能有误。取关后可以在完成页重新关注。',
-    facts: [['条件', conditions.map((k) => CONDITIONS[k].short).join(mode === 'all' ? ' 且 ' : '、')], ['互相关注的人', protectMutual !== false ? '保留' : '不保留'], ...(also ? [['收藏', '取消他们的作品，不能撤销']] : [])],
+    facts: [['条件', conditions.map((k) => conditionLabel(k, { minFollowers })).join(mode === 'all' ? ' 且 ' : '、')], ['互相关注的人', protectMutual !== false ? '保留' : '不保留'], ...(also ? [['收藏', '取消他们的作品，不能撤销']] : [])],
     confirmText,
     danger: true,
   });
@@ -430,10 +444,8 @@ async function changeOptions(patch) {
 }
 
 async function start(afterSync = false) {
-  const { conditions, mode, days, minFollowers, protectMutual, customKeywords, sensitivity, scanPosts } = saved;
-  const params = { conditions: [...conditions], mode, protectMutual, days, minFollowers };
-  if (conditions.includes('bio')) Object.assign(params, { keywords: [...words.value], sensitivity, scanPosts });
-  if (conditions.includes('keyword')) params.customKeywords = [...customKeywords];
+  if (editing.value) return applyRules();
+  const params = ruleParams(saved, words.value);
   if (afterSync) params.afterSync = true;
   if (uncollect.value) params.uncollect = true;
   if (direct.value) {
@@ -441,6 +453,27 @@ async function start(afterSync = false) {
     params.autoUnfollow = true;
   }
   startScan(params);
+}
+
+/** 途中改条件：已查的由后端用已有资料重新判断 */
+async function applyRules() {
+  const { id, params } = scanJob.value;
+  const { keywords, ...rules } = JSON.parse(JSON.stringify(editDraft.value));
+  const next = ruleParams(rules, keywords);
+  if (!rulesChanged(params, next)) {
+    toast('清理条件没有变化');
+    router.replace('/clean');
+    return;
+  }
+  if (params.autoUnfollow && !(await confirmDirect({ ...params, ...next }, '应用'))) return;
+  starting.value = true;
+  const ok = await jobAction.update(id, next);
+  starting.value = false;
+  if (!ok || scanJob.value?.id !== id) return;
+  Object.assign(saved, rules);
+  if (next.keywords) editedWords.value = keywords;
+  toast('已按新条件重新判断');
+  router.replace('/clean');
 }
 
 /** 重新扫描的结果先给人看，不沿用“直接取关”和“取消收藏” */
@@ -584,7 +617,7 @@ const marks = computed(() => {
 const hitCodes = computed(() => new Map(scanItems.value.filter((i) => i.snapshot?.status === 'hit').map((i) => [i.target_id, codesOf({ evidence: i.snapshot.evidence ?? [] })])));
 const tints = computed(() => {
   if (stage.value !== 'setup') return new Map([...hitCodes.value].map(([id, codes]) => [id, tintOf(codes, stage.value === 'review' ? filter.value : 'all')]));
-  const chosen = saved.conditions;
+  const chosen = draft.value.conditions;
   return new Map([...matched.value].map((id) => [id, tintOf(codes.value.get(id).filter((k) => chosen.includes(k)))]));
 });
 // 执行时只有本次取关的人留在左侧，没勾选的飞回原位。扫描中按命中先后排，扫完后同一条件的排在一起
@@ -613,8 +646,8 @@ const hot = ref(null);
 const describe = (id) => {
   const user = byId.value.get(id);
   if (!user) return '';
-  const reasons = review.reasons.get(id);
-  if (reasons) return `${user.nickname} · ${reasons.map(shortReason).join('、')}`;
+  const hit = review.users.get(id);
+  if (hit) return `${user.nickname} · ${hit.evidence.map(evidenceLabel).join('、')}`;
   return user.whitelisted ? `${user.nickname} · 白名单` : user.nickname;
 };
 function openDot(id) {
@@ -741,8 +774,8 @@ onBeforeUnmount(offOpen);
     @retry="reload"
   >
     <template #tools>
-      <UiButton v-if="adding && current !== 'setup'" :icon="ArrowLeft" variant="ghost" @click="router.replace('/clean')">返回{{ { scan: '当前扫描', review: '审核', run: '取关' }[current] }}</UiButton>
-      <UiButton v-else-if="!adding && current !== 'setup'" :icon="Plus" @click="router.push('/clean?new=1')">新建扫描</UiButton>
+      <UiButton v-if="(adding || editing) && current !== 'setup'" :icon="ArrowLeft" variant="ghost" @click="router.replace('/clean')">返回{{ { scan: '当前扫描', review: '审核', run: '取关' }[current] }}</UiButton>
+      <UiButton v-else-if="current !== 'setup'" :icon="Plus" @click="router.push('/clean?new=1')">新建扫描</UiButton>
       <UiButton :icon="Upload" @click="pickImport()">导入</UiButton>
       <UiButton :icon="Download" @click="pickExport()">导出</UiButton>
       <UiButton :icon="History" @click="router.push('/clean/history')">清理记录</UiButton>
@@ -775,9 +808,9 @@ onBeforeUnmount(offOpen);
         <Transition name="stage" mode="out-in">
           <CleanSetup
             v-if="stage === 'setup'"
-            :draft="saved"
+            :draft="draft"
             :words="words"
-            :words-changed="editedWords !== null"
+            :words-changed="!editing && editedWords !== null"
             :counts="counts"
             :matched="matched.size"
             :mutual-count="mutualCount"
@@ -787,7 +820,8 @@ onBeforeUnmount(offOpen);
             :busy="starting"
             :preview-pending="previewPending"
             :preview-error="previewError"
-            @words="editedWords = $event"
+            @words="setWords"
+            :revising="editing"
             @reset-words="editedWords = null"
             v-model:direct="direct"
             v-model:uncollect="uncollect"
@@ -796,13 +830,13 @@ onBeforeUnmount(offOpen);
           />
 
           <div v-else-if="stage === 'scan'">
-            <CleanWaiting v-if="waiting" :job="scanJob" :read="people.length" :sync="followingSync" :changing="changing" @now="scanNow" @back="leaveWaiting" @change="changeOptions"><CleanOthers :queued="activeScans.length - 1" :last="unhandled" :run="otherRun" /></CleanWaiting>
-            <CleanScan v-else :job="scanJob" :hits="hits" :processed="processed" :unknown="unknown.length" :changing="changing" @change="changeOptions"><CleanOthers :queued="activeScans.length - 1" :last="unhandled" :run="otherRun" /></CleanScan>
+            <CleanWaiting v-if="waiting" :job="scanJob" :read="people.length" :sync="followingSync" :changing="changing" @now="scanNow" @back="leaveWaiting" @change="changeOptions" @edit="router.push('/clean?edit=1')"><CleanOthers :queued="activeScans.length - 1" :last="unhandled" :run="otherRun" /></CleanWaiting>
+            <CleanScan v-else :job="scanJob" :hits="hits" :processed="processed" :unknown="unknown.length" :changing="changing" @change="changeOptions" @edit="router.push('/clean?edit=1')"><CleanOthers :queued="activeScans.length - 1" :last="unhandled" :run="otherRun" /></CleanScan>
           </div>
 
           <div v-else-if="stage === 'run'">
             <StateView v-if="run.error.value" compact kind="error" :message="run.error.value" @action="run.reload()" />
-            <CleanRun v-else :job="runJob" :rows="runRows" :tally="runTally" :settings="settings" :refollows="refollowJobs" @close="closeRun" />
+            <CleanRun v-else :job="runJob" :rows="runRows" :tally="runTally" :params="scanJob.params" :settings="settings" :refollows="refollowJobs" @close="closeRun" />
           </div>
 
           <div v-else class="result">
@@ -838,7 +872,7 @@ onBeforeUnmount(offOpen);
                 action-label="重新选条件"
                 @action="chooseAgain"
               />
-              <CleanReview v-else v-model:filter="filter" :hits="hits" :shown="shown" :unknown="unknown" :conditions="conditions" @whitelist="whitelist" @hover="hot = $event" @retry="retryUnknown" />
+              <CleanReview v-else v-model:filter="filter" :hits="hits" :shown="shown" :unknown="unknown" :conditions="conditions" :params="scanJob.params" @whitelist="whitelist" @hover="hot = $event" @retry="retryUnknown" />
             </template>
           </div>
         </Transition>

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openDb} from './db.js';
 import {createQueue} from './jobs.js';
-import {match,protectionReason,registerClean} from './clean.js';
+import {match,protectionReason,recheckOldWorks,registerClean,reviseScan} from './clean.js';
 
 const DAY=86400, now=1700000000;
 const cases=[
@@ -146,7 +146,7 @@ test('扫描批末核验覆盖不足20人的末批；中途切号不写资料、
     f.ctx.owner='owner-b';
     return {status_code:0,has_more:0,aweme_list:[{aweme_id:'p',create_time:100}]};
   });
-  f.db.jobs.put({id:'j',account_id:'a',type:'scan',status:'running',created_at:1});
+  f.db.jobs.put({id:'j',account_id:'a',type:'scan',params:f.ctx.params,status:'running',created_at:1});
   f.db.users.put({sec_uid:'v'});f.db.user_rel.put({account_id:'a',kind:'following',sec_uid:'v'});
   f.db.job_items.put({job_id:'j',target_id:'v',status:'pending'});
   await assert.rejects(f.run(),{kind:'login'});
@@ -157,7 +157,7 @@ test('扫描批末核验覆盖不足20人的末批；中途切号不写资料、
 });
 test('每批最多20人；身份切换不影响前一批已经验证的命中',async t=>{
   const f=fixture(t,{conditions:['zero']},(_m,_p,data)=>({status_code:0,user:{sec_uid:data.query.sec_user_id,aweme_count:0}}));
-  f.db.jobs.put({id:'j',account_id:'a',type:'scan',status:'running',created_at:1});
+  f.db.jobs.put({id:'j',account_id:'a',type:'scan',params:f.ctx.params,status:'running',created_at:1});
   const ids=['u',...Array.from({length:20},(_,i)=>'v'+i)];
   for(const k of ids.slice(1)){f.db.users.put({sec_uid:k});f.db.user_rel.put({account_id:'a',kind:'following',sec_uid:k});f.db.job_items.put({job_id:'j',target_id:k,status:'pending'});}
   for(const k of ids.slice(0,20)){await f.handler.run(f.ctx,{target_id:k});if(k!=='u') f.db.job_items.put({job_id:'j',target_id:k,status:'done'});}
@@ -291,7 +291,7 @@ test('扫描途中可以打开或关闭直接取关，以结束时为准；重�
   await until(()=>release);const before=queue.get(id);assert.equal(before.done,20);
   assert.equal(queue.update(id,{autoUnfollow:true}).params.autoUnfollow,true);
   assert.throws(()=>queue.update(id,{autoUnfollow:'yes'}),/参数无效/);
-  assert.throws(()=>queue.update(id,{conditions:['bio']}),/参数无效/);assert.throws(()=>queue.update(id,{}),/参数无效/);
+  assert.throws(()=>queue.update(id,{afterSync:true}),/参数无效/);assert.throws(()=>queue.update(id,{conditions:['没有']}),/清理条件/);assert.throws(()=>queue.update(id,{}),/参数无效/);
   // 暂停后关闭程序，再打开继续
   queue.pause(id);hold=false;const closing=queue.close();release();await closing;
   queue=start();t.after(()=>queue.close());
@@ -331,4 +331,107 @@ test('取消的扫描重试失败项后不再直接取关；正常结束的重�
   bad='a7';db.user_rel.put({account_id:'a',kind:'following',sec_uid:'a7',pos:7,mutual:0,profile_checked_at:0});const next=queue.create({account:'a',type:'scan',targets:[],params}).id;
   await until(()=>removed.length===44);bad=null;await until(()=>!queue.isActive('a'));
   queue.retry(next);await until(()=>removed.length===45);assert.equal(removed.at(-1),'a7');
+});
+
+// 45 人，偶数粉丝 50、奇数 500；cut 之后的人读资料时可以卡住
+function scanning(t){
+  const db=openDb(':memory:');db.accounts.put({id:'a',mode:'profile',sec_uid:'owner-a'});
+  const until=async f=>{for(let i=0;i<400;i++){if(f())return;await new Promise(r=>setTimeout(r,5));}assert.fail('等待超时');};
+  for(let i=0;i<45;i++){db.users.put({sec_uid:'u'+i,nickname:'n'+i,follower_count:i%2?500:50});db.user_rel.put({account_id:'a',kind:'following',sec_uid:'u'+i,pos:i,mutual:i===4?1:0});}
+  db.markSynced('a','following',Math.floor(Date.now()/1000));
+  const f={db,until,read:[],hang:null,bad:new Set(),release:null};
+  const session={isDemo:true,request:async(_m,path,{query}={})=>{
+    if(path==='/user/profile/self/')return {status_code:0,user:{sec_uid:'owner-a'}};
+    const id=query.sec_user_id;if(id===f.hang)await new Promise(r=>{f.release=r;});
+    f.read.push(path+id);if(f.bad.has(id))return {status_code:0,user:{sec_uid:'其他人'}};
+    if(path==='/aweme/post/')return {status_code:0,has_more:0,aweme_list:[]};
+    return {status_code:0,user:{sec_uid:id,nickname:id,aweme_count:id==='u1'?0:3,follower_count:db.users.get(id).follower_count}};}};
+  f.queue=createQueue({db,demo:true,getSession:async()=>session});registerClean(f.queue);
+  t.after(async()=>{f.release?.();await f.queue.close();db.close();});
+  f.hits=id=>f.queue.get(id).items.filter(i=>i.snapshot?.status==='hit').map(i=>i.target_id);
+  return f;
+}
+test('扫描途中改条件：已查的用已有资料立即重新判断，不重复请求；正在读的一批也按新条件；缺资料的放回待查',async t=>{
+  const f=scanning(t),{queue,until}=f;f.hang='u25';
+  const {id}=queue.create({account:'a',type:'scan',targets:[],params:{conditions:['zero'],protectMutual:true}});
+  await until(()=>f.release);assert.deepEqual(f.hits(id),['u1']);const reads=f.read.length;
+  queue.update(id,{conditions:['lowFollowers'],minFollowers:100});
+  assert.deepEqual(f.hits(id),Array.from({length:20},(_,i)=>'u'+i).filter((_,i)=>i%2===0&&i!==4));
+  assert.equal(queue.get(id).done,20);assert.equal(queue.get(id).revision,1);
+  queue.update(id,{protectMutual:false});assert(f.hits(id).includes('u4')||queue.get(id).items[4].status==='pending');
+  f.hang=null;f.release();await until(()=>queue.get(id).status==='done');
+  assert.equal(f.hits(id).length,23);assert.equal(f.read.length-reads,15,'这一批读完后按新条件重判，剩下的不用再读资料');
+  assert.equal(new Set(f.read).size,f.read.length,'同一份资料没有读两次');
+  // 结束后也能改：缺作品资料的重新排队读
+  queue.update(id,{conditions:['lowFollowers','inactive']});await until(()=>queue.get(id).status==='done');
+  assert(f.read.some(x=>x.startsWith('/aweme/post/')));assert.equal(f.hits(id).length,23);
+  // 条件没变不动结果；已取关的人保留原结果
+  const before=queue.get(id).revision;queue.update(id,{conditions:['lowFollowers','inactive']});assert.equal(queue.get(id).revision,before);
+  f.db.user_rel.remove('a','following','u0');queue.update(id,{conditions:['lowFollowers'],minFollowers:10});
+  assert.deepEqual(f.hits(id),['u0']);assert.throws(()=>queue.update(id,{uncollect:true}),/已结束/);
+});
+test('扫描途中重试失败项：先重试再接着查剩下的；暂停时重试会继续',async t=>{
+  const f=scanning(t),{queue,until}=f;f.hang='u25';f.bad=new Set(['u3','u7']);
+  const {id}=queue.create({account:'a',type:'scan',targets:[],params:{conditions:['zero'],protectMutual:true,autoUnfollow:false}});
+  await until(()=>f.release);assert.equal(queue.get(id).failed,2);f.bad.clear();const at=f.read.length;
+  queue.retry(id);assert.equal(queue.get(id).failed,0);assert.equal(queue.get(id).status,'running');
+  queue.pause(id);f.hang=null;f.release();await until(()=>!queue.isActive('a'));
+  f.db.job_items.put({job_id:id,target_id:'u9',status:'failed',message:'未能判断'});f.db.raw.prepare('UPDATE jobs SET failed=1 WHERE id=?').run(id);
+  queue.retry(id);await until(()=>queue.get(id).status==='done');
+  const order=f.read.slice(at).map(x=>x.replace(/.*\//,''));assert(order.indexOf('u3')<order.indexOf('u44'));assert.equal(queue.get(id).done,45);
+  assert.throws(()=>queue.retry(id),/没有失败项/);
+});
+test('升级后重查旧版漏读作品的命中：没结束的放回待查，已结束的改为未能判断，已取关的不动',t=>{
+  const db=openDb(':memory:');t.after(()=>db.close());db.accounts.put({id:'a',mode:'profile',sec_uid:'o'});
+  const snap=code=>({status:'hit',user:{},reasons:[code],evidence:[{code}]});
+  for(const [id,status] of [['live','paused'],['ended','done']]){
+    db.jobs.put({id,account_id:'a',type:'scan',params:{conditions:['inactive']},status,created_at:1,total:4,done:4});
+    for(const [k,code] of [['x','inactive'],['y','lowFollowers'],['z','inactive']])db.job_items.put({job_id:id,target_id:k,status:'done',snapshot:snap(code)});
+    db.job_items.put({job_id:id,target_id:'w',status:'failed',message:'未能判断：作品首页缺少有效时间'});
+  }
+  db.jobs.put({id:'u',account_id:'a',type:'unfollow',params:{scan:'ended'},status:'done',created_at:2});db.job_items.put({job_id:'u',target_id:'z',status:'done'});
+  recheckOldWorks(db);
+  const of=id=>Object.fromEntries(db.raw.prepare('SELECT target_id,status FROM job_items WHERE job_id=?').all(id).map(r=>[r.target_id,r.status]));
+  assert.deepEqual(of('live'),{x:'pending',y:'done',z:'pending',w:'pending'});
+  assert.deepEqual(of('ended'),{x:'failed',y:'done',z:'done',w:'failed'});
+  const j=db.raw.prepare("SELECT status,done,failed FROM jobs WHERE id='ended'").get();assert.deepEqual({...j},{status:'failed',done:2,failed:2});
+  db.raw.prepare("UPDATE job_items SET status='done' WHERE job_id='live'").run();recheckOldWorks(db);assert.equal(of('live').x,'done','只处理一次');
+});
+
+test('改条件的边界：旧取关没结束时不能改；期间扫描结束不按旧条件直接取关；刚读到的互关、更新过的简介都算数',async t=>{
+  const f=scanning(t),{queue,until,db}=f;const removed=[];
+  queue.register('unfollow',{kind:'write',async run(ctx,{target_id}){removed.push(target_id);}});
+  const {id}=queue.create({account:'a',type:'scan',targets:[],params:{conditions:['bio'],keywords:['暗号'],scanPosts:false,protectMutual:true}});
+  await until(()=>queue.get(id).status==='done');assert.deepEqual(f.hits(id),[]);
+  // 简介更新后，规则没变也重新判断
+  db.users.put({sec_uid:'u6',signature:'暗号'});
+  await reviseScan(db,queue,id,{conditions:['bio','notFollowingBack']});assert.deepEqual(f.hits(id),['u6']);
+  const snap=db.job_items.get(id,'u6').snapshot;assert(snap.at>0);assert.equal(snap.evidence[0].code,'bio');
+  // 关联的取关没结束：不论扫描处于什么状态都不能改
+  const u=queue.create({account:'a',type:'unfollow',targets:['u6'],params:{scan:id,protectMutual:true}});queue.pause(u.id);
+  await assert.rejects(reviseScan(db,queue,id,{conditions:['zero']}),/取关还没结束/);queue.cancel(u.id);
+  // 重算文字期间扫描结束：不按旧条件直接取关
+  f.hang='u44';const live=queue.create({account:'a',type:'scan',targets:[],params:{conditions:['zero'],protectMutual:true,autoUnfollow:true}}).id;
+  await until(()=>f.release);
+  const wait=reviseScan(db,queue,live,{conditions:['bio'],keywords:['别的'],scanPosts:false});f.hang=null;f.release();await wait;
+  await until(()=>!queue.isActive('a'));
+  if(queue.get(live).params.autoUnfollow===false) assert.deepEqual(removed,[]);
+  assert(!removed.includes('u1'),'旧条件命中的人没有被取关');
+});
+test('资料里读到互相关注：保护下来并保存，之后改条件仍受保护',async t=>{
+  const f=fixture(t,{conditions:['zero']},()=>({status_code:0,user:{sec_uid:'u',aweme_count:0,follow_status:2,follower_status:1,follower_count:5}}));
+  assert.equal((await f.run()).status,'skipped');assert.equal(f.db.user_rel.get('a','following','u').mutual,true);
+});
+test('升级重查时，还没执行的取关移出这些人；导入过取关结果的保留',t=>{
+  const db=openDb(':memory:');t.after(()=>db.close());db.accounts.put({id:'a',mode:'profile',sec_uid:'o'});
+  db.jobs.put({id:'s',account_id:'a',type:'scan',params:{conditions:['inactive']},status:'done',created_at:1,prepared:1});
+  for(const k of ['x','y','z'])db.job_items.put({job_id:'s',target_id:k,status:'done',snapshot:{status:'hit',evidence:[{code:k==='y'?'lowFollowers':'inactive'}]}});
+  db.raw.prepare("INSERT INTO cleanup_outcomes(cleanup_id,sec_uid,outcome,run,message,done_at,source_at) VALUES('s','z','done','pc','',5,5)").run();
+  db.jobs.put({id:'p',account_id:'a',type:'unfollow',params:{scan:'s'},targets:['x','y'],status:'paused',created_at:2,prepared:1});
+  for(const k of ['x','y'])db.job_items.put({job_id:'p',target_id:k,status:'pending'});
+  db.jobs.put({id:'q',account_id:'a',type:'unfollow',params:{scan:'s'},targets:['x'],status:'queued',created_at:3});
+  recheckOldWorks(db);
+  const of=(id,k)=>db.job_items.get(id,k).status;
+  assert.deepEqual([of('p','x'),of('p','y'),of('s','x'),of('s','z')],['skipped','pending','failed','done']);
+  assert.equal(db.raw.prepare("SELECT status FROM jobs WHERE id='q'").get().status,'canceled');
 });

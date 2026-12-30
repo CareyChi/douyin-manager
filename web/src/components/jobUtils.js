@@ -74,6 +74,15 @@ export function describe(job, item, found) {
 
 /** 正在等限流冷却的任务 */
 export const isCooling = (job, now) => job.status === 'paused' && job.cooldown_until > now;
+/** 与后端一致：扫描途中也能重试；其他任务暂停时须没有待处理项。retryable 不含结果未知的条目 */
+export function canRetry(job, now, connected) {
+  const { type, status, total, done, failed, retryable } = job;
+  if (type === 'scan' && ACTIVE.includes(status)) return retryable > 0 && connected && !isCooling(job, now);
+  if (status === 'running' || status === 'queued') return false;
+  if (status === 'paused' && total > done + failed) return false;
+  if (status === 'failed' && !total && !done) return true;
+  return retryable > 0;
+}
 
 /** 暂停原因。后端只给文字说明与冷却时间，按文字归类。 */
 export function pauseReason(job, now, connected) {

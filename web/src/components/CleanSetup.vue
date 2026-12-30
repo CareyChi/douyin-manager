@@ -27,6 +27,8 @@ const props = defineProps({
   busy: Boolean,
   /** 已有扫描在进行，新的会排队 */
   queued: Boolean,
+  /** 正在改一个已经开始的扫描的条件 */
+  revising: Boolean,
   previewPending: Boolean,
   previewError: String,
 });
@@ -117,7 +119,7 @@ const partial = computed(() => props.draft.conditions.some(atLeast));
 <template>
   <div ref="root" class="setup">
     <header>
-      <h2>清理哪些人</h2>
+      <h2>{{ revising ? '改清理条件' : '清理哪些人' }}</h2>
       <SegmentedControl v-model="draft.mode" label="条件组合方式" :options="[{ value: 'any', label: '满足任一' }, { value: 'all', label: '同时满足' }]" />
     </header>
 
@@ -189,10 +191,10 @@ const partial = computed(() => props.draft.conditions.some(atLeast));
         <UiSwitch v-model="draft.protectMutual">保留互相关注的人</UiSwitch>
         <span class="count">{{ formatNumber(mutualCount) }}</span>
       </div>
-      <div class="line">
+      <div v-if="!revising" class="line">
         <UiSwitch v-model="direct">扫描完直接取关<span class="aux">（不审核）</span></UiSwitch>
       </div>
-      <div class="line">
+      <div v-if="!revising" class="line">
         <UiSwitch v-model="uncollect">取关后取消收藏他们的作品</UiSwitch>
       </div>
       <div class="line muted">
@@ -203,10 +205,11 @@ const partial = computed(() => props.draft.conditions.some(atLeast));
 
     <footer>
       <p class="summary" aria-live="polite">
-        <span v-if="reading" class="aux reading">关注还在同步，已读到 {{ formatNumber(reading.read) }}<template v-if="reading.total"> / {{ formatNumber(reading.total) }}</template> 人</span>
+        <span v-if="reading && !revising" class="aux reading">关注还在同步，已读到 {{ formatNumber(reading.read) }}<template v-if="reading.total"> / {{ formatNumber(reading.total) }}</template> 人</span>
         <template v-if="problem">{{ problem }}</template>
         <template v-else-if="previewError">{{ previewError }}</template>
         <template v-else-if="previewPending">正在计算本地预览</template>
+        <template v-else-if="revising">已查的人用已有资料重新判断，缺资料的重新读取</template>
         <template v-else>
           本地资料已符合{{ partial ? '至少' : '' }} <strong>{{ formatNumber(matched) }}</strong> 人<span v-if="partial" class="aux"> · 扫描后确定</span><template v-if="estimate"
             ><br /><span class="aux"><span class="unbroken">约 {{ range(estimate.requests, formatNumber) }} 次读取（仅计列表、资料和作品）</span> · <span class="unbroken">{{ range(estimate.seconds, formatDuration) }}</span></span></template
@@ -214,8 +217,9 @@ const partial = computed(() => props.draft.conditions.some(atLeast));
         </template>
       </p>
       <div class="go">
-        <UiButton v-if="reading" variant="solid" :icon="Clock" :loading="busy" :disabled="Boolean(problem)" @click="emit('start', true)">同步完自动扫描</UiButton>
-        <UiButton :variant="reading ? 'soft' : 'solid'" :icon="ScanSearch" :loading="busy" :disabled="Boolean(problem) || reading?.read === 0" @click="emit('start', false)">{{ queued ? '加入排队' : reading ? '先扫描已读到的' : '开始扫描' }}</UiButton>
+        <UiButton v-if="revising" variant="solid" :icon="Check" :loading="busy" :disabled="Boolean(problem)" @click="emit('start', false)">应用</UiButton>
+        <UiButton v-if="reading && !revising" variant="solid" :icon="Clock" :loading="busy" :disabled="Boolean(problem)" @click="emit('start', true)">同步完自动扫描</UiButton>
+        <UiButton v-if="!revising" :variant="reading ? 'soft' : 'solid'" :icon="ScanSearch" :loading="busy" :disabled="Boolean(problem) || reading?.read === 0" @click="emit('start', false)">{{ queued ? '加入排队' : reading ? '先扫描已读到的' : '开始扫描' }}</UiButton>
       </div>
     </footer>
   </div>

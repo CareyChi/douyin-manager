@@ -20,6 +20,8 @@ import { ACTIVE, isJobConnected, timeLeft } from './jobUtils.js';
 const props = defineProps({
   /** 左侧还留着的人按条件计数 [{key, count}] */
   tally: { type: Array, default: () => [] },
+  /** 扫描参数，用来显示阈值 */
+  params: Object,
   job: { type: Object, required: true },
   /** [{sec_uid, nickname, avatar, status, message, retryable}]，按执行顺序 */
   rows: { type: Array, required: true },
@@ -145,7 +147,7 @@ async function cancel() {
         <span v-if="failed.length" class="bad">失败 {{ failed.length }}</span>
         <span>{{ eta }}</span>
       </p>
-      <ConditionTally v-if="tally.length" class="tally" :rows="tally" label="各条件待取关人数" />
+      <ConditionTally v-if="tally.length" class="tally" :rows="tally" :params="params" label="各条件待取关人数" />
       <p v-if="job.status === 'paused' && job.message && job.message !== '已暂停'" class="message" role="status">{{ job.message }}</p>
       <div class="controls">
         <UiButton v-if="job.status === 'paused' && !connected" @click="connectAccount(job.account_id)">重新连接</UiButton>

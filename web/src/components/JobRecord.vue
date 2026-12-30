@@ -22,7 +22,7 @@ const emit = defineEmits(['toggle', 'selectable', 'refreshing']);
 
 const { items, error, reload } = useJobResults(
   () => (props.open ? props.job.id : null),
-  () => props.job.status,
+  () => `${props.job.status} ${props.job.revision}`,
   { onRefresh: () => emit('refreshing') },
 );
 
@@ -56,7 +56,7 @@ const left = computed(() => timeLeft(props.job, props.now));
     <ProgressBar v-else-if="active" class="progress" :value="handled" :max="job.total" :paused="job.status !== 'running'" :label="label" />
     <JobControls class="actions" :job="job" :now="now" />
     <div v-if="open" class="detail rise">
-      <JobItems :job="job" :items="items" :error="error" @retry-load="reload" @selectable="$emit('selectable', $event)" />
+      <JobItems :job="job" :now="now" :items="items" :error="error" @retry-load="reload" @selectable="$emit('selectable', $event)" />
     </div>
   </li>
 </template>
