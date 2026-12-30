@@ -1,5 +1,5 @@
 // 任务中心与任务面板共用：时间、对象信息、暂停原因、预计剩余时间。
-import { JOB_STATUS } from '../format.js';
+import { formatDuration, JOB_STATUS } from '../format.js';
 
 export const ITEM_STATUS = { pending: '等待', running: '进行中', done: '成功', skipped: '跳过', failed: '失败', canceled: '已取消' };
 
@@ -54,7 +54,7 @@ export function syncProgress(job) {
   const sized = rows.filter((r) => r.total != null);
   const read = sized.reduce((n, r) => n + r.read, 0);
   const total = sized.reduce((n, r) => n + r.total, 0);
-  return { rows, read, total, active: rows.find((r) => r.active) ?? null, left: timeLeft(job, Date.now() / 1000) };
+  return { rows, read, total, active: rows.find((r) => r.active) ?? null };
 }
 
 /** 一条结果对应的对象：名称、图片、抖音链接 */
@@ -108,5 +108,13 @@ export function pauseReason(job, now, connected) {
   return { kind: 'manual', title: message || '已暂停', detail: '' };
 }
 
-/** 剩余秒数，后端按近几分钟的速度给出预计完成时刻；刚开始、暂停或已超过预计时刻时为 null */
-export const timeLeft = (job, now) => (job.status === 'running' && job.eta > now ? job.eta - now : null);
+/**
+ * 预计剩余时间，进行中始终有文字，其他状态为空。后端按近几分钟的速度给出预计完成时刻，刚开始时还没有。
+ * 抖音没给总量的列表算不出来。
+ */
+export function timeLeft(job, now) {
+  if (job.status !== 'running') return '';
+  if (job.eta > now) return `约 ${formatDuration(job.eta - now)}`;
+  const lists = Object.values(job.progress ?? {});
+  return lists.some((p) => p.read) && lists.some((p) => !p.done && p.total == null) ? '未知' : '计算中';
+}

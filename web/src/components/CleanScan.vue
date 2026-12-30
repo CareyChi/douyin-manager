@@ -43,7 +43,7 @@ const latest = computed(() => [...props.hits].reverse().slice(0, 6));
 const now = useNow();
 const remaining = computed(() => {
   const left = timeLeft(props.job, now.value);
-  return left ? `剩余约 ${formatDuration(left)}` : '';
+  return left && `预计剩余 ${left}`;
 });
 
 async function cancel() {

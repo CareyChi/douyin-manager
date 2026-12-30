@@ -59,7 +59,7 @@ const replay = computed(() => {
         <span v-if="job.failed" class="bad">失败 {{ job.failed }}</span>
       </span>
       <span class="when aux">
-        <template v-if="accountName">{{ accountName }} · </template>{{ formatTime(job.created_at) }}<template v-if="spent"> · 用时 {{ spent }}</template><template v-if="left"> · 剩余约 {{ formatDuration(left) }}</template>
+        <template v-if="accountName">{{ accountName }} · </template>{{ formatTime(job.created_at) }}<template v-if="spent"> · 用时 {{ spent }}</template><template v-if="left"> · 预计剩余 {{ left }}</template>
       </span>
       <ChevronDown :size="18" class="arrow" aria-hidden="true" />
     </button>

@@ -69,7 +69,7 @@ const enter = () => {
     <ProgressBar v-else :value="handled" :max="job.total" :paused="job.status !== 'running'" :label="jobLabel(job)" />
     <dl>
       <div><dt>已用时间</dt><dd>{{ elapsed }}</dd></div>
-      <div v-if="left != null"><dt>预计剩余</dt><dd>{{ formatDuration(left) }}</dd></div>
+      <div v-if="!job.finished_at"><dt>预计剩余</dt><dd>{{ left || '—' }}</dd></div>
       <div v-if="job.failed"><dt>失败</dt><dd class="bad">{{ job.failed }}</dd></div>
     </dl>
 

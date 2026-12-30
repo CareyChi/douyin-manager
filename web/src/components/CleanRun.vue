@@ -56,7 +56,7 @@ const title = computed(() => {
 
 const now = useNow();
 const eta = computed(() =>
-  props.settings && props.job.status === 'running' ? `剩余约 ${formatDuration(timeLeft(props.job, now.value) ?? estimateWrite(left.value.length, props.settings))}` : '',
+  props.settings && props.job.status === 'running' ? `预计剩余 ${props.job.eta > now.value ? timeLeft(props.job, now.value) : `约 ${formatDuration(estimateWrite(left.value.length, props.settings))}`}` : '',
 );
 
 const queue = computed(() => left.value.slice(0, 40));

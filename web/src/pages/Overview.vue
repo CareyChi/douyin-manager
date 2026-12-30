@@ -14,9 +14,10 @@ import { accountName, autoConnecting, flow, MODE_LABELS, reconnect } from '../co
 import { removeAccount } from '../components/removeAccount.js';
 import { api } from '../api.js';
 import { account, accounts, dataGrowth, isSyncing, jobAction, jobList, jobs, loadAccounts } from '../stores.js';
-import { syncProgress } from '../components/jobUtils.js';
+import { useNow } from '../components/jobResults.js';
+import { syncProgress, timeLeft } from '../components/jobUtils.js';
 import { pickSync } from '../components/syncPicker.js';
-import { formatAgo, formatDuration, formatNumber, jobLabel, JOB_STATUS } from '../format.js';
+import { formatAgo, formatNumber, jobLabel, JOB_STATUS } from '../format.js';
 
 const HEALTH = [
   { key: 'normal', label: '正常', tone: 'solid' },
@@ -107,6 +108,7 @@ const syncJob = computed(() => {
   return ['running', 'paused', 'queued'].map((status) => mine.find((j) => j.status === status)).find(Boolean);
 });
 const sync = () => pickSync();
+const now = useNow();
 const progress = computed(() => syncProgress(syncJob.value));
 /** 每项的本地条数与抖音总量；正在同步和本次刚同步完的用实时条数 */
 const tally = computed(() => Object.fromEntries([...LEFT, ...RIGHT].map(({ key }) => {
@@ -139,7 +141,7 @@ const folders = computed(() => data.value?.folders ?? []);
           <span class="aux">
             {{ syncJob.status === 'paused' ? '同步已暂停' : syncJob.status === 'queued' ? '等待同步' : '同步中' }}
             <template v-if="progress?.active"> · {{ progress.active.label }} {{ formatNumber(progress.active.read) }}<template v-if="progress.active.total != null"> / {{ formatNumber(progress.active.total) }}</template></template>
-            <template v-if="progress?.left != null"> · 剩余约 {{ formatDuration(progress.left) }}</template>
+            <template v-if="syncJob.status === 'running'"> · 预计剩余 {{ timeLeft(syncJob, now) }}</template>
           </span>
           <ProgressBar :value="progress?.total ? progress.read : syncJob.done + syncJob.failed" :max="progress?.total || syncJob.total || 1" :paused="syncJob.status === 'paused'" label="同步进度" />
         </div>

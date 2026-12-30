@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue';
-import { formatDuration, formatNumber, JOB_STATUS } from '../format.js';
+import { formatNumber, JOB_STATUS } from '../format.js';
 import { useCleanItems } from './cleanItems.js';
 import { useNow } from './jobResults.js';
 import { ACTIVE, isUnknown, ITEM_STATUS, timeLeft } from './jobUtils.js';
@@ -26,7 +26,7 @@ const announcement = computed(() => {
 <template>
   <section class="run" aria-label="历史记录取关进度">
     <header><strong>取关进度</strong><span>{{ JOB_STATUS[job.status] }}</span></header>
-    <p class="aux">共 {{ formatNumber(job.total) }} 人 · 已处理 {{ formatNumber(processed) }} · 失败 {{ formatNumber(job.failed) }}<template v-if="timeLeft(job, now)"> · 剩余约 {{ formatDuration(timeLeft(job, now)) }}</template></p>
+    <p class="aux">共 {{ formatNumber(job.total) }} 人 · 已处理 {{ formatNumber(processed) }} · 失败 {{ formatNumber(job.failed) }}<template v-if="timeLeft(job, now)"> · 预计剩余 {{ timeLeft(job, now) }}</template></p>
     <p class="sr-only" role="status">{{ announcement }}</p>
     <JobControls :job="job" :now="now">
       <UiButton v-if="!ACTIVE.includes(job.status)" size="sm" @click="$emit('close')">返回回看</UiButton>
