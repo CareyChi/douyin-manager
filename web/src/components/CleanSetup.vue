@@ -50,10 +50,10 @@ const ROWS = [
   { key: 'bio', parts: ['有性别对立或排斥男性的言论'] },
   { key: 'flattery', parts: ['夸捧、迎合女性的言论'] },
   { key: 'temper', parts: ['简介臭脾气'], tag: '玻璃心、脾气差等' },
-  { key: 'business', parts: ['企业或营销号'] },
   { key: 'fewWorks', parts: ['作品少于', { param: 'minWorks', label: '作品数下限' }, '个'] },
   { key: 'lowFollowers', parts: ['粉丝少于', { param: 'minFollowers', label: '粉丝数下限' }, '人'] },
   { key: 'keyword', parts: ['昵称或简介含指定关键词'] },
+  { key: 'business', parts: ['企业或营销号'] },
   { key: 'notFollowingBack', parts: ['没有回关我'] },
 ];
 
