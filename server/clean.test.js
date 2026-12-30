@@ -43,7 +43,7 @@ function fixture(t,params,req) {
   db.user_rel.put({account_id:'a',kind:'following',sec_uid:'u',mutual:0,follower_status:0});
   const seen=[],calls=[],pace=[],checks=[];
   const ctx={db,params,account:'a',jobId:'j',state:{},demo:true,checkpoint(){},
-    session:async()=>({isDemo:true,request:async(method,path,data)=>{if(path==='/user/profile/self/'){checks.push(ctx.account);return {status_code:0,user:{sec_uid:ctx.owner??'owner-'+ctx.account}};} calls.push(path);return req(method,path,data);}}),
+    session:async()=>({isDemo:true,loginToken:async()=>ctx.owner??'owner-'+ctx.account,request:async(method,path,data)=>{if(path==='/user/profile/self/'){checks.push(ctx.account);return {status_code:0,user:{sec_uid:ctx.owner??'owner-'+ctx.account}};} calls.push(path);return req(method,path,data);}}),
     pace:async k=>{pace.push(k);}, saveSnapshot(v){this.snapshot=v;},emit:(type,payload)=>seen.push({type,payload})};
   let handler;
   registerClean({register:(type,h)=>{assert.equal(type,'scan');handler=h;}});
@@ -72,7 +72,7 @@ test('看得到作品就不再读资料，低龄置顶不代表停更；24小时
   assert.equal((await f.run()).snapshot.status,'clear'); assert.equal(f.db.users.get('u').last_post_at,t0-DAY);
   assert.equal(f.db.users.get('u').aweme_count,null); assert.equal(f.seen.length,0);
   assert.equal((await f.run()).snapshot.status,'clear'); assert.deepEqual(f.calls,['/aweme/post/']);
-  assert.deepEqual(f.checks,['a','a','a','a']); assert.deepEqual(f.pace,['detail']);
+  assert.deepEqual(f.checks,['a']); assert.deepEqual(f.pace,['detail']);
 });
 test('作品被对方隐藏：私密账户不再翻页，其他人往后找看得见的；后者主页显示 0，算主页无作品',async t=>{
   const t0=Math.floor(Date.now()/1000), conditions=['zero','inactive','banned'];
@@ -178,7 +178,7 @@ test('已注销不屏蔽本次关注列表上独立成立的条件',async t=>{
   assert.deepEqual((await f.run()).snapshot.reasons,['性别对立言论','账号已注销']);
 });
 
-test('扫描批末核验覆盖不足20人的末批；中途切号不写资料、关系、作品或命中，恢复从新身份开始',async t=>{
+test('读完一个人后登录已换：不写资料、关系、作品或命中，恢复从新身份开始',async t=>{
   const f=fixture(t,{conditions:['zero','inactive']},(_m,path,data)=>{
     const k=data.query.sec_user_id;
     if(path==='/user/profile/other/') return {status_code:0,user:{sec_uid:k,aweme_count:k==='u'?0:2}};
@@ -194,13 +194,13 @@ test('扫描批末核验覆盖不足20人的末批；中途切号不写资料、
   checkpoint();const requests=f.calls.length;
   await assert.rejects(f.handler.run({...f.ctx},{target_id:'u'}),{kind:'login'});checkpoint();assert.equal(f.calls.length,requests);
 });
-test('每批最多20人；身份切换不影响前一批已经验证的命中',async t=>{
+test('每查完一人就保存，每20人核对一次身份；身份切换不影响已保存的命中',async t=>{
   const f=fixture(t,{conditions:['zero']},(_m,path,data)=>path==='/aweme/post/'?{status_code:0,has_more:0,aweme_list:[]}:({status_code:0,user:{sec_uid:data.query.sec_user_id,aweme_count:0}}));
   f.db.jobs.put({id:'j',account_id:'a',type:'scan',params:f.ctx.params,status:'running',created_at:1});
   const ids=['u',...Array.from({length:20},(_,i)=>'v'+i)];
   for(const k of ids.slice(1)){f.db.users.put({sec_uid:k});f.db.user_rel.put({account_id:'a',kind:'following',sec_uid:k});f.db.job_items.put({job_id:'j',target_id:k,status:'pending'});}
-  for(const k of ids.slice(0,20)){await f.handler.run(f.ctx,{target_id:k});if(k!=='u') f.db.job_items.put({job_id:'j',target_id:k,status:'done'});}
-  assert.equal(f.calls.length,40);assert.equal(f.checks.length,2);assert.deepEqual(f.pace,Array(40).fill('detail'));assert.equal(f.seen.length,20);
+  for(const k of ids.slice(0,20)){await f.handler.run(f.ctx,{target_id:k});assert(f.db.users.get(k).checked_at);assert.equal(f.calls.length,2*(ids.indexOf(k)+1),'只读当前这个人');if(k!=='u') f.db.job_items.put({job_id:'j',target_id:k,status:'done'});}
+  assert.equal(f.calls.length,40);assert.equal(f.checks.length,1);assert.deepEqual(f.pace,Array(40).fill('detail'));assert.equal(f.seen.length,20);
   f.ctx.owner='owner-b';await assert.rejects(f.handler.run(f.ctx,{target_id:ids[20]}),{kind:'login'});
   assert.equal(f.seen.length,20);assert.equal(f.db.users.get(ids[20]).checked_at,null);
 });
@@ -288,7 +288,7 @@ test('同步完自动扫描：设好条件后一直等到关注完整同步；�
   db.accounts.put({id:'a',mode:'profile',sec_uid:'owner-a'});
   const until=async f=>{for(let i=0;i<200;i++){if(f())return;await new Promise(r=>setTimeout(r,5));}assert.fail('等待超时');};
   const add=(id,extra)=>{db.users.put({sec_uid:id,nickname:id});db.user_rel.put({account_id:'a',kind:'following',sec_uid:id,follower_status:0,mutual:0,...extra});};
-  const session={isDemo:true,request:async()=>({status_code:0,user:{sec_uid:'owner-a'}})};
+  const session={isDemo:true,loginToken:async()=>'t',request:async()=>({status_code:0,user:{sec_uid:'owner-a'}})};
   const queue=createQueue({db,demo:true,getSession:async()=>session});t.after(()=>queue.close());
   let go,ok=false;const removed=[];
   queue.register('sync',{kind:'read',lane:'sync',async run(){await new Promise(r=>{go=r;});if(!ok)throw Error('读取失败');db.markSynced('a','following',Math.floor(Date.now()/1000));}});
@@ -319,7 +319,7 @@ test('扫描途中可以打开或关闭直接取关，以结束时为准；重�
   for(let i=0;i<45;i++){db.users.put({sec_uid:'u'+i,nickname:'n'+i});db.user_rel.put({account_id:'a',kind:'following',sec_uid:'u'+i,pos:i,mutual:0});}
   db.markSynced('a','following',Math.floor(Date.now()/1000));
   let release,hold=true;const read=[],removed=[];
-  const session={isDemo:true,request:async(_m,path,{query}={})=>{
+  const session={isDemo:true,loginToken:async()=>'t',request:async(_m,path,{query}={})=>{
     if(path==='/user/profile/self/')return {status_code:0,user:{sec_uid:'owner-a'}};
     const id=query.sec_user_id;if(hold&&id==='u25')await new Promise(r=>{release=r;});
     read.push(id);return {status_code:0,user:{sec_uid:id,nickname:id,aweme_count:0}};}};
@@ -328,14 +328,14 @@ test('扫描途中可以打开或关闭直接取关，以结束时为准；重�
   let queue=start();
   const params={conditions:['zero'],protectMutual:true};
   const {id}=queue.create({account:'a',type:'scan',targets:[],params});
-  await until(()=>release);const before=queue.get(id);assert.equal(before.done,20);
+  await until(()=>release);assert.equal(queue.get(id).done,25);
   assert.equal(queue.update(id,{autoUnfollow:true}).params.autoUnfollow,true);
   assert.throws(()=>queue.update(id,{autoUnfollow:'yes'}),/参数无效/);
   assert.throws(()=>queue.update(id,{afterSync:true}),/参数无效/);assert.throws(()=>queue.update(id,{conditions:['没有']}),/清理条件/);assert.throws(()=>queue.update(id,{}),/参数无效/);
   // 暂停后关闭程序，再打开继续
   queue.pause(id);hold=false;const closing=queue.close();release();await closing;
   queue=start();t.after(()=>queue.close());
-  assert.equal(queue.get(id).status,'paused');assert.equal(queue.get(id).done,20);
+  assert.equal(queue.get(id).status,'paused');assert.equal(queue.get(id).done,25);
   queue.resume(id);await until(()=>queue.list().rows.some(j=>j.type==='unfollow'&&j.status==='done'));
   assert.equal(queue.get(id).total,45);assert.equal(queue.get(id).done,45);assert.equal(removed.length,45);
   assert.equal(read.filter(x=>x==='u3').length,2,'作品和资料各读一次，查过的不重查');
@@ -354,7 +354,7 @@ test('取消的扫描重试失败项后不再直接取关；正常结束的重�
   const until=async f=>{for(let i=0;i<200;i++){if(f())return;await new Promise(r=>setTimeout(r,5));}assert.fail('等待超时');};
   const add=(k,n)=>{for(let i=0;i<n;i++){db.users.put({sec_uid:k+i,nickname:k+i});db.user_rel.put({account_id:'a',kind:'following',sec_uid:k+i,pos:i,mutual:0});}};
   let bad='a3',hang='a25',release;const removed=[];
-  const session={isDemo:true,request:async(_m,path,{query}={})=>{
+  const session={isDemo:true,loginToken:async()=>'t',request:async(_m,path,{query}={})=>{
     if(path==='/user/profile/self/')return {status_code:0,user:{sec_uid:'owner-a'}};
     const id=query.sec_user_id;if(id===hang)await new Promise(r=>{release=r;});
     if(id===bad)return {status_code:0,user:{sec_uid:'someone-else'}};
@@ -380,7 +380,7 @@ function scanning(t){
   for(let i=0;i<45;i++){db.users.put({sec_uid:'u'+i,nickname:'n'+i,follower_count:i%2?500:50});db.user_rel.put({account_id:'a',kind:'following',sec_uid:'u'+i,pos:i,mutual:i===4?1:0});}
   db.markSynced('a','following',Math.floor(Date.now()/1000));
   const f={db,until,read:[],hang:null,bad:new Set(),release:null};
-  const session={isDemo:true,request:async(_m,path,{query}={})=>{
+  const session={isDemo:true,loginToken:async()=>'t',request:async(_m,path,{query}={})=>{
     if(path==='/user/profile/self/')return {status_code:0,user:{sec_uid:'owner-a'}};
     const id=query.sec_user_id;if(id===f.hang)await new Promise(r=>{f.release=r;});
     f.read.push(path+id);if(f.bad.has(id))return {status_code:0,user:{sec_uid:'其他人'}};
@@ -391,16 +391,16 @@ function scanning(t){
   f.hits=id=>f.queue.get(id).items.filter(i=>i.snapshot?.status==='hit').map(i=>i.target_id);
   return f;
 }
-test('扫描途中改条件：已查的用已有资料立即重新判断，不重复请求；正在读的一批也按新条件；缺资料的放回待查',async t=>{
+test('扫描途中改条件：已查的用已有资料立即重新判断，不重复请求；正在读的人也按新条件；缺资料的放回待查',async t=>{
   const f=scanning(t),{queue,until}=f;f.hang='u25';
   const {id}=queue.create({account:'a',type:'scan',targets:[],params:{conditions:['zero'],protectMutual:true}});
   await until(()=>f.release);assert.deepEqual(f.hits(id),['u1']);const reads=f.read.length;
   queue.update(id,{conditions:['lowFollowers'],minFollowers:100});
-  assert.deepEqual(f.hits(id),Array.from({length:20},(_,i)=>'u'+i).filter((_,i)=>i%2===0&&i!==4));
-  assert.equal(queue.get(id).done,20);assert.equal(queue.get(id).revision,1);
+  assert.deepEqual(f.hits(id),Array.from({length:25},(_,i)=>'u'+i).filter((_,i)=>i%2===0&&i!==4));
+  assert.equal(queue.get(id).done,25);assert.equal(queue.get(id).revision,1);
   queue.update(id,{protectMutual:false});assert(f.hits(id).includes('u4')||queue.get(id).items[4].status==='pending');
   f.hang=null;f.release();await until(()=>queue.get(id).status==='done');
-  assert.equal(f.hits(id).length,23);assert.equal(f.read.length-reads,15,'这一批读完后按新条件重判，剩下的不用再读资料');
+  assert.equal(f.hits(id).length,23);assert.equal(f.read.length-reads,1,'正在读的人读完后按新条件重判，剩下的不用再读资料');
   assert.equal(new Set(f.read).size,f.read.length,'同一份资料没有读两次');
   // 结束后也能改：缺作品资料的重新排队读
   queue.update(id,{conditions:['lowFollowers','inactive']});await until(()=>queue.get(id).status==='done');

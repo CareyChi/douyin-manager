@@ -290,7 +290,20 @@ function reevaluate({db,job,before}) {
 }
 
 export function registerClean(queue) {
-  const compiled = new WeakMap(), batches=new WeakMap();
+  const compiled = new WeakMap(), logins=new WeakMap();
+  // 登录身份每读 20 人向抖音核对一次；其间每个人读完再在本机比对登录有没有换，没换才保存，所以可以逐个更新。
+  async function login(ctx) {
+    const source=await ctx.session(), token=await source.loginToken();
+    let known=logins.get(ctx);
+    if(known?.token!==token||known.people>=20){
+      await checkReadOwner(ctx,source,ctx.db.accounts.get(ctx.account)?.sec_uid);
+      logins.set(ctx,known={token,people:0});
+    }
+    return async read=>{
+      if(await source.loginToken()!==token) throw Object.assign(Error('当前登录账号已变化，请切回对应账号'),{kind:'login'});
+      ctx.checkpoint();if(read) known.people++;
+    };
+  }
   function rules(ctx) {
     // 扫描途中可以改条件，每个人都按最新的判断。
     const job=ctx.db.raw.prepare('SELECT params,created_at FROM jobs WHERE id=?').get(ctx.jobId), text=job?.params;
@@ -338,45 +351,33 @@ export function registerClean(queue) {
     async run(ctx,{target_id}) {
       const db=ctx.db, account=ctx.account, id=target_id;
       const getEdge=k=>db.user_rel.get(account,'following',k);
-      let config, batch;
-      const excluded=(k,mutual)=>skipped(db,account,k,config,mutual);
+      const excluded=(config,mutual)=>skipped(db,account,id,config,mutual);
+      let out;
       // 读取期间条件改了就按新条件重来，刚读到的资料已保存，不会重复请求。
-      for(;;){
-        config=rules(ctx); batch=batches.get(ctx);
-        if(batch?.config===config&&batch.has(id)) break;
-        const source=await ctx.session(), owner=db.accounts.get(account)?.sec_uid;
-        await checkReadOwner(ctx,source,owner);
-        const ahead=db.raw.prepare("SELECT target_id FROM job_items WHERE job_id=? AND status='pending' AND target_id<>? ORDER BY rowid LIMIT 19").all(ctx.jobId,id);
-        const stagedRows=[];
-        for(const k of [id,...ahead.map(r=>r.target_id)]){
+      for(let config;!out||config!==rules(ctx);){
+        config=rules(ctx);
+        if(out=excluded(config)) continue;
+        const unchanged=await login(ctx), now=Math.floor(Date.now()/1000);
+        let found;
+        try{found=await detail(ctx,id,getEdge(id),config,now,config.since);}
+        catch(e){
           ctx.checkpoint();
-          const result=excluded(k), now=Math.floor(Date.now()/1000);
-          if(result){stagedRows.push({k,result});continue;}
-          try{stagedRows.push({k,now,...await detail(ctx,k,getEdge(k),config,now,config.since)});}
-          catch(e){
-            ctx.checkpoint();
-            if(!e||typeof e!=='object'||['limited','captcha','login','banned','disconnected'].includes(e.kind)||e.name==='AbortError')throw e;
-            stagedRows.push({k,result:{status:'failed',message:'未能判断：'+(e.message||'请求失败'),snapshot:{status:'unknown',sec_uid:k,reasons:[]}}});
-          }
+          if(!e||typeof e!=='object'||['limited','captcha','login','banned','disconnected'].includes(e.kind)||e.name==='AbortError')throw e;
+          await unchanged(true);
+          out=excluded(config)??{status:'failed',message:'未能判断：'+(e.message||'请求失败'),snapshot:{status:'unknown',sec_uid:id,reasons:[]}};
+          continue;
         }
-        await checkReadOwner(ctx,source,owner);
-        ctx.checkpoint();
-        batch=Object.assign(new Map(),{config});
+        const {user,profilePatch,edgePatch}=found;
+        await unchanged(Object.keys(edgePatch).length>0);
         db.tx(()=>{
-          for(const {k,user,profilePatch,edgePatch,now,result} of stagedRows){
-            const skip=excluded(k,user?.mutual);
-            if(result||!getEdge(k)){batch.set(k,skip??result);continue;}
-            if(Object.keys(profilePatch).length) db.users.put({sec_uid:k,...profilePatch});
-            if(Object.keys(edgePatch).length) db.user_rel.put({account_id:account,kind:'following',sec_uid:k,...edgePatch});
-            // 刚读到的互关关系已保存，之后改条件仍受保护。
-            if(skip){batch.set(k,skip);continue;}
-            batch.set(k,settle(k,user,config,now));
-          }
+          out=excluded(config,user.mutual);
+          if(!getEdge(id)) return;
+          if(Object.keys(profilePatch).length) db.users.put({sec_uid:id,...profilePatch});
+          // 刚读到的互关关系也保存，之后改条件仍受保护。
+          if(Object.keys(edgePatch).length) db.user_rel.put({account_id:account,kind:'following',sec_uid:id,...edgePatch});
+          out??=settle(id,user,config,now);
         });
-        batches.set(ctx,batch);
       }
-      const out=excluded(id)??batch.get(id);
-      batch.delete(id);
       if(out.snapshot.status==='hit'){
         ctx.saveSnapshot(out.snapshot);
         ctx.emit('scan-hit',{...out.snapshot,job_id:ctx.jobId,account_id:account,target_id:id});

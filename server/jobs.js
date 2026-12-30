@@ -40,7 +40,7 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
   function measure(m,count,left) {
     const at=Date.now(), {marks}=m;
     m.done+=count;
-    // 扫描一次落库一批，同一秒内的合成一个点，否则批内间隔几乎为零。
+    // 用已有资料判断的人瞬间完成，同一秒内的合成一个点，否则间隔几乎为零。
     if(marks.length>1 && at-marks.at(-1).at<1000) marks.at(-1).done=m.done;
     else marks.push({at,done:m.done});
     while(marks.length>2 && marks[1].at<=at-WINDOW) marks.shift();

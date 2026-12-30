@@ -168,6 +168,7 @@ export function demoSession(opts={}) {
         default: return fail(-1,'演示接口未实现');
       }
     },
+    loginToken:async()=>w.self.sec_uid,
     onClose(fn) { if(closed) {fn(); return ()=>{};} closeHandlers.add(fn);return ()=>closeHandlers.delete(fn); },
     async close() { if(closed)return; closed=true;const fns=[...closeHandlers];closeHandlers.clear();for(const fn of fns)fn(); }
   };
