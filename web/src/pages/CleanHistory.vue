@@ -373,7 +373,7 @@ const actions = computed(() => condition.value === 'unknown' || run.value ? [] :
         </div>
         <div class="review-panel">
           <div class="filters">
-            <span v-if="auditing" class="checks"><label><input type="checkbox" v-model="protectMutual"> 保留互相关注的人</label><label><input type="checkbox" v-model="alsoUncollect"> 取关后取消收藏他们的作品</label></span>
+            <span v-if="auditing" class="checks"><label><input type="checkbox" v-model="protectMutual"> 保留互相关注的人</label><label><input type="checkbox" v-model="alsoUncollect"> 同时取消收藏作品</label></span>
             <label v-else>执行结果 <select v-model="outcome" :disabled="condition === 'unknown'"><option value="all">全部结果</option><option v-for="(label,key) in outcomes" :key="key" :value="key">{{ label }}</option></select></label>
             <span v-if="auditing" class="aux">已选 {{ formatNumber(selection.size) }} 人，可按原因筛选后调整</span>
           </div>

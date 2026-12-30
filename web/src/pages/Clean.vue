@@ -436,7 +436,7 @@ async function changeOptions(patch) {
   if (patch.autoUnfollow && !(await confirmDirect(params, '打开'))) return;
   // 要审核的，取关前的确认框会写明条数；直接取关时没有下一次确认
   if (patch.uncollect && params.autoUnfollow && !(await confirm({
-    title: '取关后取消收藏他们的作品', message: '已打开“扫描完直接取关”，不会再确认。取消收藏后不能一键恢复。', confirmText: '打开', danger: true,
+    title: '同时取消收藏作品', message: '已打开“扫描完直接取关”，不会再确认。取消收藏后不能一键恢复。', confirmText: '打开', danger: true,
   }))) return;
   changing.value = true;
   await jobAction.update(id, patch);
@@ -863,7 +863,7 @@ onBeforeUnmount(offOpen);
                 </span>
               </header>
               <CleanOthers :run="otherRun" class="also" />
-              <UiSwitch v-if="hits.length" v-model="reviewUncollect" class="also">取关后取消收藏他们的作品</UiSwitch>
+              <UiSwitch v-if="hits.length" v-model="reviewUncollect" class="also">同时取消收藏作品</UiSwitch>
               <StateView
                 v-if="!hits.length && !unknown.length"
                 compact

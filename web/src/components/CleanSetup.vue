@@ -196,7 +196,7 @@ const partial = computed(() => props.draft.conditions.some(atLeast));
         <UiSwitch v-model="direct">扫描完直接取关</UiSwitch>
       </div>
       <div v-if="!revising" class="line">
-        <UiSwitch v-model="uncollect">取关后取消收藏他们的作品</UiSwitch>
+        <UiSwitch v-model="uncollect">同时取消收藏作品</UiSwitch>
       </div>
       <div class="line muted">
         <span>白名单里的人始终保留</span>
