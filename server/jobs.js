@@ -7,7 +7,7 @@ const finalStates = new Set(['done','failed','canceled']);
 const localDay = () => new Date().toLocaleDateString('sv-SE');
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const options = {
-  writeMinSeconds:2.5, writeMaxSeconds:4, writeBatchSize:0, writeBatchRestSeconds:0, writeDailyLimit:0,
+  writeMinSeconds:2.5, writeMaxSeconds:3.5, writeBatchSize:0, writeBatchRestSeconds:0, writeDailyLimit:0,
   readPageMinSeconds:1.5, readPageMaxSeconds:3, readDetailMinSeconds:1.5, readDetailMaxSeconds:3,
   readRestEvery:0, readRestSeconds:900,
 };

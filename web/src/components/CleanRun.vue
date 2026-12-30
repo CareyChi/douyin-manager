@@ -1,7 +1,7 @@
 <script setup>
 // 执行取关与完成后的小结。
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
-import { Pause, Play, RotateCcw, ShieldCheck, UserPlus, X } from '@lucide/vue';
+import { Pause, Play, RotateCcw, UserPlus, X } from '@lucide/vue';
 import AnimatedNumber from './AnimatedNumber.vue';
 import ConditionTally from './ConditionTally.vue';
 import LoadMore from './LoadMore.vue';
@@ -226,7 +226,7 @@ async function cancel() {
             </span>
           </span>
           <span v-if="p.status === 'running'" class="aux">取关中</span>
-          <UiButton v-else variant="ghost" size="sm" :icon="ShieldCheck" :label="`不取关 ${p.nickname}，加入白名单`" title="不取关，加入白名单" @click="emit('protect', p.sec_uid)" />
+          <UiButton v-else variant="ghost" size="sm" class="keep" :aria-label="`不取关 ${p.nickname}，加入白名单`" title="不取关，以后清理也始终保留" @click="emit('protect', p.sec_uid)">加入白名单</UiButton>
         </li>
       </TransitionGroup>
       <LoadMore :has-more="queueLimit < left.length" @more="queueLimit += 60" />
@@ -332,6 +332,12 @@ dd {
 }
 .who .aux {
   padding-left: var(--s1);
+}
+.keep {
+  color: var(--text-2);
+}
+.keep:hover {
+  color: var(--text);
 }
 .rule {
   margin-right: var(--s3);

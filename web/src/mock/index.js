@@ -48,7 +48,7 @@ const settings = {
   keywords: [],
   browser_path: '',
   writeMinSeconds: 2.5,
-  writeMaxSeconds: 4,
+  writeMaxSeconds: 3.5,
   writeBatchSize: 0,
   writeBatchRestSeconds: 0,
   writeDailyLimit: 0,

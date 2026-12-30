@@ -1,7 +1,7 @@
 <script setup>
 // 第三步：审核命中名单。勾选即取关对象，取消勾选即保留。
 import { computed, nextTick, ref, watch } from 'vue';
-import { Check, ShieldCheck } from '@lucide/vue';
+import { Check } from '@lucide/vue';
 import HighlightText from './HighlightText.vue';
 import LoadMore from './LoadMore.vue';
 import UiButton from './UiButton.vue';
@@ -239,8 +239,8 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
               <p v-if="altsOn?.get(u.sec_uid)?.length" class="bio">小号：<template v-for="(a, i) in altsOn.get(u.sec_uid)" :key="a.sec_uid"><template v-if="i">、</template><button type="button" class="opens alt" @click.stop="open(a, $event, [])">{{ a.nickname }}</button></template>（同步取关）</p>
               <p v-if="u.signature && !quotesSignature(u)" class="bio ellipsis" :title="u.signature">简介：{{ u.signature }}</p>
             </div>
-            <button v-if="!history" type="button" class="white" :aria-label="`把 ${u.nickname} 加入白名单`" title="加入白名单" @click.stop="emit('whitelist', [u.sec_uid])">
-              <ShieldCheck :size="16" aria-hidden="true" />
+            <button v-if="!history" type="button" class="white" :aria-label="`把 ${u.nickname} 加入白名单`" title="不取关，以后清理也始终保留" @click.stop="emit('whitelist', [u.sec_uid])">
+              加入白名单
             </button>
           </li>
         </TransitionGroup>
@@ -335,7 +335,7 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
 }
 .row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 32px;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
   gap: var(--s4);
   width: 100%;
@@ -482,17 +482,12 @@ button.work:hover {
   border-radius: var(--r-cover);
 }
 .white {
-  display: grid;
-  place-items: center;
-  width: 32px;
   height: 32px;
+  padding: 0 var(--s2);
   border-radius: var(--r-control);
   color: var(--text-2);
-  opacity: 0;
-}
-.row:hover .white,
-.white:focus-visible {
-  opacity: 1;
+  font-size: var(--fs-aux);
+  font-weight: 600;
 }
 .white:hover {
   background: var(--sunken);
