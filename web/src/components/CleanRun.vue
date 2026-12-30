@@ -1,14 +1,14 @@
 <script setup>
 // 执行取关与完成后的小结。
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
-import { Pause, Play, RotateCcw, UserPlus, X } from '@lucide/vue';
+import { Pause, Play, RotateCcw, ShieldCheck, UserPlus, X } from '@lucide/vue';
 import AnimatedNumber from './AnimatedNumber.vue';
 import ConditionTally from './ConditionTally.vue';
 import LoadMore from './LoadMore.vue';
 import ProgressBar from './ProgressBar.vue';
 import UiButton from './UiButton.vue';
 import UiImage from './UiImage.vue';
-import { estimateWrite, startRefollow } from './cleanState.js';
+import { conditionColor, estimateWrite, evidenceLabel, startRefollow } from './cleanState.js';
 import { accounts, connectAccount, attempt, confirm, jobAction, openUser } from '../stores.js';
 import { api, on } from '../api.js';
 import { formatDuration, formatNumber } from '../format.js';
@@ -23,13 +23,13 @@ const props = defineProps({
   /** 扫描参数，用来显示阈值 */
   params: Object,
   job: { type: Object, required: true },
-  /** [{sec_uid, nickname, avatar, status, message, retryable}]，按执行顺序 */
+  /** [{sec_uid, nickname, avatar, evidence, status, message, retryable}]，按执行顺序 */
   rows: { type: Array, required: true },
   settings: Object,
   /** 针对这次取关发起的全部重新关注任务 */
   refollows: { type: Array, default: () => [] },
 });
-const emit = defineEmits(['close']);
+const emit = defineEmits(['close', 'protect']);
 
 const active = computed(() => ACTIVE.includes(props.job.status));
 const by = (...statuses) => props.rows.filter((r) => statuses.includes(r.status));
@@ -59,16 +59,17 @@ const eta = computed(() =>
   props.settings && props.job.status === 'running' ? `预计剩余 ${props.job.eta > now.value ? timeLeft(props.job, now.value) : `约 ${formatDuration(estimateWrite(left.value.length, props.settings))}`}` : '',
 );
 
-const queue = computed(() => left.value.slice(0, 40));
+// 名单很长时分批渲染
+const queueLimit = ref(60);
+const queue = computed(() => left.value.slice(0, queueLimit.value));
 const root = ref(null);
 const pin = useLeavePin(queue, root);
 
-// 名单很长时分批渲染
 const failedLimit = ref(60);
 const skippedLimit = ref(60);
 watch(
   () => props.job.id,
-  () => (failedLimit.value = skippedLimit.value = 60),
+  () => (queueLimit.value = failedLimit.value = skippedLimit.value = 60),
 );
 
 // 历史页、任务页可以只重新关注一部分，按人核对已经关注回来的；null 表示还在读取。
@@ -213,15 +214,22 @@ async function cancel() {
 
     <section v-if="active && queue.length">
       <h3>待取关 {{ formatNumber(left.length) }}</h3>
-      <TransitionGroup tag="ul" name="list" class="people" @before-leave="pin">
+      <TransitionGroup tag="ul" name="list" class="people queue" @before-leave="pin">
         <li v-for="p in queue" :key="p.sec_uid" data-pin>
           <button type="button" class="face" :data-avatar="p.sec_uid" :aria-label="`查看 ${p.nickname}`" @click="openUser(p, { list: queue, from: $event.currentTarget })">
             <UiImage :src="p.avatar" :alt="p.nickname" round />
           </button>
-          <strong class="ellipsis opens" @click="openUser(p, { list: queue, from: $event.currentTarget })"><span class="swipe" :class="{ 'is-on': p.status === 'running' }">{{ p.nickname }}</span></strong>
-          <span class="aux">{{ p.status === 'running' ? '取关中' : '' }}</span>
+          <span class="who">
+            <strong class="ellipsis opens" @click="openUser(p, { list: queue, from: $event.currentTarget })"><span class="swipe" :class="{ 'is-on': p.status === 'running' }">{{ p.nickname }}</span></strong>
+            <span class="aux ellipsis" :title="p.evidence.map((e) => evidenceLabel(e, params)).join('、')">
+              <span v-for="e in p.evidence" :key="e.code" class="rule"><i class="tint" :style="{ background: conditionColor(e.code) }" aria-hidden="true" />{{ evidenceLabel(e, params) }}</span>
+            </span>
+          </span>
+          <span v-if="p.status === 'running'" class="aux">取关中</span>
+          <UiButton v-else variant="ghost" size="sm" :icon="ShieldCheck" :label="`不取关 ${p.nickname}，加入白名单`" title="不取关，加入白名单" @click="emit('protect', p.sec_uid)" />
         </li>
       </TransitionGroup>
+      <LoadMore :has-more="queueLimit < left.length" @more="queueLimit += 60" />
     </section>
   </div>
 </template>
@@ -310,6 +318,26 @@ dd {
   gap: var(--s3);
   width: 100%;
   height: 44px;
+}
+.queue li {
+  height: 56px;
+}
+.who {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+}
+.who > * {
+  max-width: 100%;
+}
+.who .aux {
+  padding-left: var(--s1);
+}
+.rule {
+  margin-right: var(--s3);
+}
+.rule .tint {
+  margin-right: var(--s1);
 }
 .people .swipe {
   padding: 0 var(--s1);

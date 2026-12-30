@@ -488,9 +488,10 @@ const whitelist = reactive(new Map());
 export const isWhitelisted = (accountId, user) =>
   whitelist.get(`${accountId} ${user.sec_uid}`)?.value ?? Boolean(user.whitelisted);
 
-export async function setWhitelisted(accountId, ids, enabled) {
+/** undo：撤销刚才的加入，同时放回因此移出的取关任务 */
+export async function setWhitelisted(accountId, ids, enabled, undo) {
   if (!ids.length) return;
-  await api.whitelist({ account: accountId, targets: ids, enabled });
+  await api.whitelist({ account: accountId, targets: ids, enabled, undo });
   const at = tick();
   for (const id of ids) whitelist.set(`${accountId} ${id}`, { value: enabled, at });
 }

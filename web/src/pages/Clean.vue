@@ -517,10 +517,14 @@ function chooseAgain() {
 
 async function whitelist(list) {
   if (!judging.value || !list.length || list.some(uid => !review.users.has(uid))) return;
+  await protect(list);
+}
+/** 加入白名单，同时移出还没执行的取关 */
+async function protect(list) {
   const id = accountId.value;
   const ok = await attempt(() => setWhitelisted(id, list, true));
   if (!ok) return;
-  toast(`已加入白名单 ${list.length} 人`, { action: { label: '撤销', run: () => attempt(() => setWhitelisted(id, list, false)) } });
+  toast(`已加入白名单 ${list.length} 人`, { action: { label: '撤销', run: () => attempt(() => setWhitelisted(id, list, false, true)) } });
 }
 
 /** 取关与加白名单针对的集合：所有原因里已勾选的人，与按哪个原因查看无关 */
@@ -603,7 +607,7 @@ const total = computed(() => (judging.value ? selection.size + unselected.value 
 const runRows = computed(() =>
   [...run.items.value.values()].map((i) => {
     const person = byId.value.get(i.target_id) ?? i.snapshot;
-    return { sec_uid: i.target_id, nickname: person?.nickname ?? i.target_id, avatar: person?.avatar ?? '', status: i.status, message: i.message, retryable: i.retryable };
+    return { sec_uid: i.target_id, evidence: hitEvidence.value.get(i.target_id) ?? [], nickname: person?.nickname ?? i.target_id, avatar: person?.avatar ?? '', status: i.status, message: i.message, retryable: i.retryable };
   }),
 );
 function closeRun() {
@@ -641,14 +645,15 @@ const marks = computed(() => {
   }
   return result;
 });
-/** 每个命中的人符合的条件；取关后不在关注列表里的也要有 */
-const hitCodes = computed(() => new Map(scanItems.value.filter((i) => i.snapshot?.status === 'hit').map((i) => [i.target_id, codesOf({ evidence: i.snapshot.evidence ?? [] })])));
+/** 每个命中的人的依据与符合的条件；取关后不在关注列表里的也要有 */
+const hitEvidence = computed(() => new Map(scanItems.value.filter((i) => i.snapshot?.status === 'hit').map((i) => [i.target_id, ranked(i.snapshot.evidence ?? [])])));
+const hitCodes = computed(() => new Map([...hitEvidence.value].map(([id, evidence]) => [id, codesOf({ evidence })])));
 const tints = computed(() => {
   if (stage.value !== 'setup') return new Map([...hitCodes.value].map(([id, codes]) => [id, categoryOf(codes)]));
   const chosen = draft.value.conditions;
   return new Map([...matched.value].map((id) => [id, categoryOf(codes.value.get(id).filter((k) => chosen.includes(k)))]));
 });
-// 执行时只有本次取关的人留在左侧，没勾选的飞回原位。扫描中按命中先后排，扫完后同一条件的排在一起
+// 执行时只有本次取关的人留在左侧，没勾选的和跳过的飞回原位。扫描中按命中先后排，扫完后同一条件的排在一起
 // 名单没变时沿用原数组，点阵不必重新排
 const picked = computed((before) => {
   const list = pickedNow();
@@ -656,7 +661,7 @@ const picked = computed((before) => {
 });
 function pickedNow() {
   if (stage.value === 'setup') return [];
-  if (stage.value === 'run') return byCondition([...run.items.value.keys()], hitCodes.value);
+  if (stage.value === 'run') return byCondition([...run.items.value.values()].filter((i) => i.status !== 'skipped').map((i) => i.target_id), hitCodes.value);
   const list = hits.value.map((u) => u.sec_uid);
   return stage.value === 'review' ? byCondition(list, hitCodes.value) : list;
 }
@@ -869,7 +874,7 @@ onBeforeUnmount(offOpen);
 
           <div v-else-if="stage === 'run'">
             <StateView v-if="run.error.value" compact kind="error" :message="run.error.value" @action="run.reload()" />
-            <CleanRun v-else :job="runJob" :rows="runRows" :tally="runTally" :params="scanJob.params" :settings="settings" :refollows="refollowJobs" @close="closeRun" />
+            <CleanRun v-else :job="runJob" :rows="runRows" :tally="runTally" :params="scanJob.params" :settings="settings" :refollows="refollowJobs" @protect="protect([$event])" @close="closeRun" />
           </div>
 
           <div v-else class="result">

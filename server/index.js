@@ -251,8 +251,8 @@ export async function createApp({demo=false,port=5178,dataDir=process.env.DM_DAT
         const a=account(q.account),rows=new Map(['follower','following'].flatMap(k=>db.users.list(a.id,k,{whitelisted:true,limit:10000}).rows).map(r=>[r.sec_uid,r]));
         return ok({list:db.whitelist.list(a.id).map(id=>({sec_uid:id,mutual:null,...rows.get(id)??db.users.get(id),whitelisted:true}))});}
       if(p==='/api/whitelist'&&m==='POST'){
-        const b=await bodyOf(req),a=account(b.account),ids=b.targets??[b.sec_uid];valid(typeof b.enabled==='boolean'&&Array.isArray(ids)&&ids.length>0&&ids.length<=10000&&ids.every(idval));
-        db.whitelist.setMany(a.id,ids,b.enabled);return ok({account:a.id,targets:ids,enabled:b.enabled});
+        const b=await bodyOf(req),a=account(b.account),ids=b.targets??[b.sec_uid];valid(typeof b.enabled==='boolean'&&(b.undo===undefined||b.undo===true&&!b.enabled)&&Array.isArray(ids)&&ids.length>0&&ids.length<=10000&&ids.every(idval));
+        db.whitelist.setMany(a.id,ids,b.enabled);if(b.enabled||b.undo)queue.spare(a.id,ids,Boolean(b.undo));return ok({account:a.id,targets:ids,enabled:b.enabled});
       }
       if(p==='/api/folders'&&m==='GET')return ok(db.folders.list(account(q.account).id));
       if(p==='/api/folders'&&m==='POST'){

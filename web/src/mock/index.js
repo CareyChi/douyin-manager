@@ -351,6 +351,18 @@ function run() {
   }, DELAY[job.type] ?? 350);
 }
 
+function spare(account, ids, back) {
+  for (const job of jobs.filter((j) => j.account_id === account && j.type === 'unfollow' && ['queued', 'running', 'paused'].includes(j.status))) {
+    for (const item of job.items) {
+      if (!ids.includes(item.target_id) || (back ? item.status !== 'skipped' || item.message !== '白名单保护' : item.status !== 'pending')) continue;
+      Object.assign(item, back ? { status: 'pending', message: null, done_at: null } : { status: 'skipped', message: '白名单保护', done_at: Math.floor(Date.now() / 1000) });
+      job.done += back ? -1 : 1;
+      emit('job-item', item);
+    }
+    pushJob(job);
+  }
+}
+
 function step(job) {
   // 扫描一次处理几个，示例里不需要真实节奏
   const batch = job.items.filter((i) => i.status === 'pending').slice(0, job.type === 'scan' ? 5 : 1);
@@ -709,6 +721,7 @@ function handle(method, path, q, body) {
       if (account.id === 'mock-1' && profiles.has(id)) profiles.get(id).whitelisted = body.enabled;
     }
     protectedUsers.set(account.id, ids);
+    if (body.enabled || body.undo) spare(account.id, targets, Boolean(body.undo));
     return { account: account.id, targets, enabled: body.enabled };
   }
   if (path === '/api/folders') {

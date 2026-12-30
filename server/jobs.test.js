@@ -351,3 +351,21 @@ test('预计完成时刻：按近期速度推算，成批完成也能算出，�
   assert.equal(eta(60),1e9+820+800,'只看近期，不受开头速度影响');
   assert.equal(queue.get(id).eta,null);
 });
+
+test('加入白名单的人立即移出未结束的取关任务；撤销才放回，不影响已处理的和其他账号、其他任务',async t=>{
+  const {queue,events}=setup(t),seen=[],start=latch(),release=latch();
+  const run=async(ctx,{target_id})=>{seen.push(target_id);if(target_id==='one'){start.resolve();await release.promise;}};
+  queue.register('unfollow',{kind:'write',run});queue.register('follow',{kind:'write',run});
+  const {id}=queue.create({account:'test',type:'unfollow',targets:['one','two','three','four']});
+  await start.promise;queue.pause(id);release.resolve();await until(()=>queue.get(id).done===1);
+  const other=queue.create({account:'test',type:'follow',targets:['two']});await until(()=>queue.get(other.id).status==='done');seen.length=0;
+  const states=()=>queue.get(id).items.map(i=>i.status).join();
+  queue.spare('other',['two']);assert.equal(states(),'done,pending,pending,pending');
+  events.length=0;queue.spare('test',['one','two','three']);
+  assert.equal(states(),'done,skipped,skipped,pending');assert.equal(queue.get(id).done,3);assert.equal(queue.get(id).items[1].message,'白名单保护');
+  assert.deepEqual(events.map(([type,d])=>type+' '+(d.target_id??d.done)),['job-item two','job-item three','job 3']);
+  queue.spare('test',['one','three'],true);assert.equal(states(),'done,skipped,pending,pending');assert.equal(queue.get(id).done,2);
+  queue.resume(id);await until(()=>queue.get(id).status==='done');
+  assert.deepEqual(seen,['three','four']);
+  queue.spare('test',['two'],true);assert.equal(states(),'done,skipped,done,done','结束后不再放回');
+});

@@ -220,6 +220,21 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
     });
     const out=event(j.id); schedule(); return out;
   }
+  /** 加入白名单的人立即移出未结束的取关任务；back 为撤销，把因此移出的放回 */
+  function spare(account,ids,back=false) {
+    const [from,to]=back?['skipped','pending']:['pending','skipped'], reason='白名单保护';
+    for(const {id} of sql("SELECT id FROM jobs WHERE account_id=? AND type='unfollow' AND status IN('queued','running','paused')").all(account)){
+      const changed=[];
+      db.tx(()=>{
+        for(const target of ids)
+          if(sql('UPDATE job_items SET status=?,message=?,done_at=? WHERE job_id=? AND target_id=? AND status=? AND (?=0 OR message=?)').run(to,back?null:reason,back?null:now(),id,target,from,Number(back),reason).changes) changed.push(target);
+        if(changed.length) recount(id);
+      });
+      if(!changed.length) continue;
+      for(const target of changed) itemEvent(id,target);
+      event(id);
+    }
+  }
   function schedule() {
     if(scheduled || closed) return;
     scheduled=true;
@@ -488,7 +503,7 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
     await Promise.all([...workers.values()].map(w=>w.promise));
   }
   // 状态变为 canceled 后，仍可能有已经发出的请求尚未结算。
-  const api={register,create,pause,pauseAccount,resume,skipCooldown,update,cancel,retry,list,get,close,isActive:account=>[...lanes].some(k=>k.startsWith(account+' '))};
+  const api={register,create,pause,pauseAccount,resume,skipCooldown,update,cancel,retry,spare,list,get,close,isActive:account=>[...lanes].some(k=>k.startsWith(account+' '))};
   defaultQueue=api;
   return api;
 }
