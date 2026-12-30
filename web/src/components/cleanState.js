@@ -52,8 +52,19 @@ export const altFact = (list) => ['小号', `同步取关 ${formatNumber(list.le
 
 const ORDER = Object.keys(CONDITIONS);
 export const conditionColor = (key) => `var(--c-${key})`;
-/** 依据按优先级排列 */
-export const ranked = (evidence) => [...evidence].sort((a, b) => ORDER.indexOf(a.code) - ORDER.indexOf(b.code));
+// 命中左边的，右边的必然成立或不再有意义，不再列出。只包含优先级更低的条件；引用原文的（言论、关键词）各自独立，始终列出。
+const PRIVATE = ['zero', 'inactive', 'fewWorks', 'notFollowingBack', 'business', 'lowFollowers'];
+const COVERS = {
+  banned: ['muted', 'restricted', 'canceled', 'private', ...PRIVATE],
+  canceled: ['private', ...PRIVATE],
+  private: PRIVATE,
+  zero: ['inactive', 'fewWorks'],
+};
+/** 依据按优先级排列，去掉已被更高级条件包含的 */
+export function ranked(evidence) {
+  const covered = new Set(evidence.flatMap((e) => COVERS[e.code] ?? []));
+  return evidence.filter((e) => !covered.has(e.code)).sort((a, b) => ORDER.indexOf(a.code) - ORDER.indexOf(b.code));
+}
 export const codesOf = (user) => user.evidence.map((e) => e.code);
 /** 命中的分类：每人只归一类，决定计数、筛选和颜色 */
 export const categoryOf = (codes) => ORDER.find((k) => codes.includes(k));
