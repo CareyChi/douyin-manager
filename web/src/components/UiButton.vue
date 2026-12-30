@@ -72,8 +72,8 @@ defineProps({
   box-shadow: inset 0 0 0 1px var(--line);
 }
 .solid {
-  background: var(--text);
-  color: var(--bg);
+  background: var(--primary);
+  color: var(--on-primary);
 }
 .solid:hover:not(:disabled),
 .danger:hover:not(:disabled) {

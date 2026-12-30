@@ -125,8 +125,8 @@ footer {
   height: 36px;
   padding: 0 var(--s5);
   border-radius: var(--r-control);
-  background: var(--text);
-  color: var(--bg);
+  background: var(--primary);
+  color: var(--on-primary);
   font-weight: 700;
 }
 .ok.danger {

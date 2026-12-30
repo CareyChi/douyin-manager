@@ -8,6 +8,9 @@
   --text-2: light-dark(#5b6764, #94a09c);
   --mark: #d6f24a;
   --on-mark: #17201e;
+  /* 主按钮：深色界面里浅色实心块太刺眼，改用荧光底 */
+  --primary: light-dark(#17201e, #d6f24a);
+  --on-primary: light-dark(#eef1ef, #17201e);
   --danger: light-dark(#c03522, #ff7a66);
   --on-danger: light-dark(#fbfcfb, #121615);
 
