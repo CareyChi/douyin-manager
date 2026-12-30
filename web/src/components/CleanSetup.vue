@@ -40,6 +40,7 @@ const uncollect = defineModel('uncollect', { type: Boolean });
 
 /** 句子由文字与参数拼成 */
 const ROWS = [
+  { key: 'bio', parts: ['有性别对立或排斥男性的言论'] },
   { key: 'canceled', parts: ['账号已经注销'] },
   { key: 'muted', parts: ['禁言中'] },
   { key: 'restricted', parts: ['禁止关注'] },
@@ -47,7 +48,6 @@ const ROWS = [
   { key: 'private', parts: ['私密账户'] },
   { key: 'zero', parts: ['主页无作品'] },
   { key: 'inactive', parts: ['超过', { param: 'days', label: '未更新天数' }, '天没有更新'] },
-  { key: 'bio', parts: ['有性别对立或排斥男性的言论'] },
   { key: 'flattery', parts: ['夸捧、迎合女性的言论'] },
   { key: 'temper', parts: ['简介臭脾气'], tag: '玻璃心、脾气差等' },
   { key: 'fewWorks', parts: ['作品少于', { param: 'minWorks', label: '作品数下限' }, '个'] },
