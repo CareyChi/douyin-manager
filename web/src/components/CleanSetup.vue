@@ -40,21 +40,21 @@ const uncollect = defineModel('uncollect', { type: Boolean });
 
 /** 句子由文字与参数拼成 */
 const ROWS = [
+  { key: 'canceled', parts: ['账号已经注销'] },
+  { key: 'muted', parts: ['禁言中'] },
+  { key: 'restricted', parts: ['禁止关注'] },
+  { key: 'banned', parts: ['账号被封禁'] },
+  { key: 'private', parts: ['私密账户'] },
+  { key: 'zero', parts: ['主页无作品'] },
+  { key: 'inactive', parts: ['超过', { param: 'days', label: '未更新天数' }, '天没有更新'] },
   { key: 'bio', parts: ['有性别对立或排斥男性的言论'] },
   { key: 'flattery', parts: ['夸捧、迎合女性的言论'] },
   { key: 'temper', parts: ['简介臭脾气'], tag: '玻璃心、脾气差等' },
-  { key: 'zero', parts: ['主页无作品'] },
-  { key: 'inactive', parts: ['超过', { param: 'days', label: '未更新天数' }, '天没有更新'] },
-  { key: 'muted', parts: ['禁言中'] },
-  { key: 'restricted', parts: ['禁止关注'] },
-  { key: 'canceled', parts: ['账号已经注销'] },
-  { key: 'banned', parts: ['账号被封禁'] },
-  { key: 'notFollowingBack', parts: ['没有回关我'] },
-  { key: 'private', parts: ['私密账户'] },
   { key: 'business', parts: ['企业或营销号'] },
   { key: 'fewWorks', parts: ['作品少于', { param: 'minWorks', label: '作品数下限' }, '个'] },
   { key: 'lowFollowers', parts: ['粉丝少于', { param: 'minFollowers', label: '粉丝数下限' }, '人'] },
   { key: 'keyword', parts: ['昵称或简介含指定关键词'] },
+  { key: 'notFollowingBack', parts: ['没有回关我'] },
 ];
 
 const SENSITIVITY = [

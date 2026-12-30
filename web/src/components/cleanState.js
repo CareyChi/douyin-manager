@@ -218,11 +218,19 @@ export function estimateWrite(count, settings) {
 /** 审核中的命中结果；详情里据此显示原因与“取关 / 保留” */
 export const review = reactive({ active: false, account: null, users: new Map(), reasons: new Map() });
 
+/** 默认勾选：账号本身已经不正常的 */
+const PRESET = ['canceled', 'muted', 'restricted', 'banned'];
 /** 每个账号记住：所选条件、当前与看过的扫描和取关任务、取消勾选的人 */
 export function loadSaved(accountId) {
-  const stored = localStorage.getItem(`clean:${accountId}`);
+  const stored = JSON.parse(localStorage.getItem(`clean:${accountId}`) ?? 'null');
+  // 旧版没有默认勾选：给记住的选择补一次，之后以用户的勾选为准。“同时满足”时多勾会筛不出人，不补。
+  if (stored && !stored.preset) {
+    if (stored.mode !== 'all') stored.conditions = [...new Set([...PRESET, ...stored.conditions])];
+    stored.preset = true;
+  }
   return {
-    conditions: [],
+    conditions: [...PRESET],
+    preset: true,
     mode: 'any',
     days: 90,
     sensitivity: 'standard',
@@ -238,7 +246,7 @@ export function loadSaved(accountId) {
     dismissedScan: null,
     dismissedRun: null,
     kept: { scan: null, ids: [] },
-    ...(stored ? JSON.parse(stored) : {}),
+    ...stored,
   };
 }
 export const persist = (accountId, saved) => localStorage.setItem(`clean:${accountId}`, JSON.stringify(saved));
