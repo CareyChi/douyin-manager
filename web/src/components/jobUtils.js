@@ -1,6 +1,15 @@
 // 任务中心与任务面板共用：时间、对象信息、暂停原因、预计剩余时间。
+import { JOB_STATUS } from '../format.js';
 
 export const ITEM_STATUS = { pending: '等待', running: '进行中', done: '成功', skipped: '跳过', failed: '失败', canceled: '已取消' };
+
+/** 状态文字。按作者取消收藏的任务要等收藏同步完；同步失败或取消后需要用户重新同步 */
+export function jobStatus(job, active) {
+  if (job.status === 'queued' && job.waiting && job.params?.authors) {
+    return active.some((j) => j.type === 'sync' && j.account_id === job.account_id && j.params?.kinds?.includes('collect')) ? '等收藏同步完' : '请重新同步收藏';
+  }
+  return JOB_STATUS[job.status];
+}
 
 export const ACTIVE = ['running', 'queued', 'paused'];
 export const isJobConnected = (job, owners) => Boolean(owners.find((a) => a.id === job.account_id)?.connected);
@@ -44,11 +53,7 @@ export function syncProgress(job) {
   const sized = rows.filter((r) => r.total != null);
   const read = sized.reduce((n, r) => n + r.read, 0);
   const total = sized.reduce((n, r) => n + r.total, 0);
-  // 各列表翻页间隔相同、每页条数不同：用当前列表的实际翻页速度估算全部剩余
-  const p = job.progress[current];
-  const speed = p && p.last > p.at ? (p.read - p.from) / p.size / (p.last - p.at) : 0;
-  const pages = entries.reduce((n, [, e]) => n + (e.done || e.total == null ? 0 : Math.max(0, e.total - e.read) / e.size), 0);
-  return { rows, read, total, active: rows.find((r) => r.active) ?? null, left: job.status === 'running' && speed > 0 && pages > 0 ? pages / speed : null };
+  return { rows, read, total, active: rows.find((r) => r.active) ?? null, left: timeLeft(job, Date.now() / 1000) };
 }
 
 /** 一条结果对应的对象：名称、图片、抖音链接 */
@@ -93,13 +98,5 @@ export function pauseReason(job, now, connected) {
   return { kind: 'manual', title: message || '已暂停', detail: '' };
 }
 
-/** 按最近完成条目的实际间隔估算；样本不足返回 null。超过 5 分钟的间隔视为中途暂停，不计入。 */
-export function remaining(job, items) {
-  if (job.status !== 'running' || !items) return null;
-  const times = items.filter((i) => i.done_at && i.status !== 'canceled').map((i) => i.done_at).sort((a, b) => a - b).slice(-20);
-  const gaps = times.slice(1).map((t, i) => t - times[i]).filter((g) => g <= 300);
-  const spent = gaps.reduce((sum, g) => sum + g, 0);
-  const left = job.total - job.done - job.failed;
-  if (gaps.length < 4 || spent <= 0 || left <= 0) return null;
-  return (spent / gaps.length) * left;
-}
+/** 剩余秒数，后端按近几分钟的速度给出预计完成时刻；刚开始、暂停或已超过预计时刻时为 null */
+export const timeLeft = (job, now) => (job.status === 'running' && job.eta > now ? job.eta - now : null);

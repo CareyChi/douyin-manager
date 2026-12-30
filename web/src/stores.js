@@ -433,6 +433,8 @@ export function startCleanupUnfollow(id, body) {
   return applyJobRequest(() => api.unfollowCleanup(id, body));
 }
 
+export const startCleanupUncollect = (id, body) => applyJobRequest(() => api.uncollectCleanup(id, body));
+
 function createJob(body) {
   return applyJobRequest(() => api.createJob(body));
 }

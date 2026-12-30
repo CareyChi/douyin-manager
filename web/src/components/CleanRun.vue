@@ -14,7 +14,8 @@ import { api, on } from '../api.js';
 import { formatDuration, formatNumber } from '../format.js';
 import { useLeavePin } from '../motion.js';
 
-import { ACTIVE, isJobConnected } from './jobUtils.js';
+import { useNow } from './jobResults.js';
+import { ACTIVE, isJobConnected, timeLeft } from './jobUtils.js';
 
 const props = defineProps({
   /** 左侧还留着的人按条件计数 [{key, count}] */
@@ -51,8 +52,9 @@ const title = computed(() => {
   return done.value.length ? '取关完成' : '没有取关任何人';
 });
 
+const now = useNow();
 const eta = computed(() =>
-  props.settings && props.job.status === 'running' ? `剩余约 ${formatDuration(estimateWrite(left.value.length, props.settings))}` : '',
+  props.settings && props.job.status === 'running' ? `剩余约 ${formatDuration(timeLeft(props.job, now.value) ?? estimateWrite(left.value.length, props.settings))}` : '',
 );
 
 const queue = computed(() => left.value.slice(0, 40));

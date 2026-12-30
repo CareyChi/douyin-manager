@@ -7,15 +7,14 @@ const finalStates = new Set(['done','failed','canceled']);
 const localDay = () => new Date().toLocaleDateString('sv-SE');
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const options = {
-  writeMinSeconds:2.5, writeMaxSeconds:4.5, writeBatchSize:0, writeBatchRestSeconds:0, writeDailyLimit:0,
-  readPageMinSeconds:1.5, readPageMaxSeconds:3, readDetailMinSeconds:1.5, readDetailMaxSeconds:3,
+  writeMinSeconds:2.5, writeMaxSeconds:4, writeBatchSize:0, writeBatchRestSeconds:0, writeDailyLimit:0,
+  readPageMinSeconds:1.5, readPageMaxSeconds:2.5, readDetailMinSeconds:1.5, readDetailMaxSeconds:2.5,
   readRestEvery:0, readRestSeconds:900,
 };
 const publicCols='id,account_id,type,params,status,total,done,failed,created_at,finished_at,message,resume_at,'+
   "(SELECT COUNT(*) FROM job_items i WHERE i.job_id=jobs.id AND i.status='failed' AND COALESCE(i.message,'') NOT LIKE '执行结果未知%') AS retryable,json_extract(state,'$.progress') AS progress,json_extract(state,'$.cooldownUntil') AS cooldown_until";
 const publicItemCols='job_id,target_id,snapshot,status,message,done_at';
 const publicItem=r=>({...r,snapshot:JSON.parse(r.snapshot),...(r.status==='failed'?{retryable:!r.message?.startsWith('执行结果未知')}:{})});
-const publicJob=r=>r&&({...r,params:JSON.parse(r.params),progress:JSON.parse(r.progress??'null')});
 function idOf(value) {
   if (typeof value === 'string' && value.trim() && value.length <= 1024) return value;
   if (Number.isSafeInteger(value) && value >= 0) return String(value);
@@ -27,6 +26,25 @@ function taskError(message, code=400) { return Object.assign(Error(message), {st
 export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo=false, dataDir}) {
   const handlers = new Map(), workers = new Map(), timers = new Map(), lanes = new Set();
   let closed = false, scheduled = false;
+  // eta：预计完成时刻（秒），进行中且已有速度时才有。按最近 5 分钟的实际速度推算，每次开始或继续都重新计，不含暂停。
+  // waiting：还在等前提条件（如列表同步完）的排队任务。
+  const held = new Set();
+  const meters = new Map(), WINDOW = 300e3;
+  const publicJob=r=>r&&({...r,params:JSON.parse(r.params),progress:JSON.parse(r.progress??'null'),eta:r.status==='running'?meters.get(r.id)?.eta??null:null,waiting:r.status==='queued'&&held.has(r.id)});
+  function meter(id,unit) {
+    const m={unit,done:0,eta:null,marks:[{at:Date.now(),done:0}]};
+    meters.set(id,m); return m;
+  }
+  function measure(m,count,left) {
+    const at=Date.now(), {marks}=m;
+    m.done+=count;
+    // 扫描一次落库一批，同一秒内的合成一个点，否则批内间隔几乎为零。
+    if(marks.length>1 && at-marks.at(-1).at<1000) marks.at(-1).done=m.done;
+    else marks.push({at,done:m.done});
+    while(marks.length>2 && marks[1].at<=at-WINDOW) marks.shift();
+    const first=marks[0], last=marks.at(-1), speed=(last.done-first.done)/(last.at-first.at);
+    m.eta=last.at-first.at>=3000 && speed>0 && left>=0?Math.ceil((at+left/speed)/1000):null;
+  }
   const cached = new Map();
   function sql(q) {
     if (!cached.has(q)) cached.set(q, db.raw.prepare(q));
@@ -93,7 +111,7 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
   function list({account,offset=0,limit=60}={}) {
     offset=Math.max(0,Math.floor(Number(offset)||0)); limit=Math.min(500,Math.max(1,Math.floor(Number(limit)||60)));
     const where=account?' WHERE account_id=?':'', args=account?[account]:[];
-    const rows=sql('SELECT '+publicCols+' FROM jobs'+where+' ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?').all(...args,limit,offset).map(publicJob);
+    const rows=sql('SELECT '+publicCols+' FROM jobs'+where+' ORDER BY created_at DESC,rowid DESC LIMIT ? OFFSET ?').all(...args,limit,offset).map(r=>publicJob(r));
     return {rows,total:sql('SELECT COUNT(*) AS n FROM jobs'+where).get(...args).n,offset,limit};
   }
   function get(id) {
@@ -189,7 +207,11 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
         const h=handlers.get(r.type);
         if(!h || workers.has(r.id)) continue;
         // 还在等前提条件的任务不占通道，每次有任务结束时再看。
-        if(h.ready && !h.ready(db,{...r,params:JSON.parse(r.params)})) continue;
+        if(h.ready){
+          const wait=!h.ready(db,{...r,params:JSON.parse(r.params)});
+          if(wait!==held.has(r.id)){wait?held.add(r.id):held.delete(r.id); event(r.id);}
+          if(wait) continue;
+        }
         // 同一账号的同步、检查、操作各走一条通道，互不等待；通道内仍逐个执行。
         const key=r.account_id, lane=h.lane??h.kind;
         if(lanes.has(key+' '+lane)) continue;
@@ -211,7 +233,7 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
         const worker={controller:new AbortController()};
         lanes.add(key+' '+lane); workers.set(r.id,worker); setStatus(r.id,'running');
         worker.promise=Promise.resolve().then(()=>execute(r.id,h,worker.controller.signal))
-          .finally(()=>{workers.delete(r.id); lanes.delete(key+' '+lane); schedule();});
+          .finally(()=>{workers.delete(r.id); meters.delete(r.id); lanes.delete(key+' '+lane); schedule();});
         event(r.id);
       }
     });
@@ -302,7 +324,12 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
     const ctx={db,account:j.account_id,jobId:j.id,params:j.params,demo,dataDir,signal,emit,checkpoint,wait,pace,waitWrite,reserveWrite,releaseWrite,markSent,
       get state(){return state;},
       // 单个条目内部的进度（如同步某个列表读到第几条），随任务推送并保存；提交结果之后也会调用，不检查中断。
-      progress(key,value){const all=JSON.parse(sql("SELECT json_extract(state,'$.progress') AS v FROM jobs WHERE id=?").get(j.id)?.v??'{}');setState(j.id,'progress',{...all,[key]:value});event(j.id);},
+      progress(key,value){const all=JSON.parse(sql("SELECT json_extract(state,'$.progress') AS v FROM jobs WHERE id=?").get(j.id)?.v??'{}'),next={...all,[key]:value};
+        // 按页计：各列表每页条数不同，翻页间隔相同。还有列表不知道总量时算不出剩余时间。
+        const m=meters.get(j.id)?.unit==='page'?meters.get(j.id):meter(j.id,'page'), size=value.size??all[key]?.size;
+        const count=size?Math.max(0,value.read-(all[key]?.read??0))/size:0;
+        if(count) measure(m,count,Object.values(next).reduce((n,p)=>n+(p.done?0:p.total==null||!p.size?NaN:Math.max(0,p.total-p.read)/p.size),0));
+        setState(j.id,'progress',next);event(j.id);},
       saveState(next){checkpoint();setState(j.id,'handler',next);state=next;},
       saveSnapshot(snapshot){checkpoint();if(!target) throw Error('没有正在执行的目标'); sql('UPDATE job_items SET snapshot=? WHERE job_id=? AND target_id=?').run(JSON.stringify(snapshot),j.id,target);},
       session:async()=>{checkpoint();const s=await(session??=Promise.resolve(getSession(j.account_id)));checkpoint();return s;},
@@ -317,6 +344,8 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
       if(['done','skipped','failed'].includes(status))
         sql('UPDATE jobs SET done=done+?,failed=failed+? WHERE id=?').run(status==='failed'?0:1,status==='failed'?1:0,job);
     });
+    const m=meters.get(job);
+    if(m?.unit==='item' && ['done','skipped','failed'].includes(status)) measure(m,1,sql('SELECT total-done-failed AS n FROM jobs WHERE id=?').get(job).n);
     itemEvent(job,target); event(job);
   }
   function connectionError(e) {return ['login','captcha','disconnected'].includes(e?.kind);}
@@ -366,6 +395,7 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
           recount(id);
         }); event(id);
       }
+      meter(id,'item');
       while(true){
         ctx.checkpoint();
         active=sql("SELECT target_id FROM job_items WHERE job_id=? AND status='pending' ORDER BY rowid LIMIT 1").get(id)?.target_id;

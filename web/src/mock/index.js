@@ -48,14 +48,14 @@ const settings = {
   keywords: [],
   browser_path: '',
   writeMinSeconds: 2.5,
-  writeMaxSeconds: 4.5,
+  writeMaxSeconds: 4,
   writeBatchSize: 0,
   writeBatchRestSeconds: 0,
   writeDailyLimit: 0,
   readPageMinSeconds: 1.5,
-  readPageMaxSeconds: 3,
+  readPageMaxSeconds: 2.5,
   readDetailMinSeconds: 1.5,
-  readDetailMaxSeconds: 3,
+  readDetailMaxSeconds: 2.5,
   readRestEvery: 0,
   readRestSeconds: 900,
 };
@@ -210,7 +210,9 @@ const historySeeds = scenario === 'empty' || scenario === 'noaccount' ? [] : dem
 const history = mockHistory({ accounts, jobs, seeds: historySeeds, conditions: Object.keys(REASONS), HttpError, createJob, protectedUsers, profiles });
 const publicJob = ({ items: rows, ...job }) => {
   delete job.timer;
-  return { ...job, retryable: rows.filter((i) => i.status === 'failed' && i.retryable).length };
+  const handled = job.done + job.failed;
+  const eta = job.status === 'running' && handled ? Math.floor(Date.now() / 1000 + (Date.now() / 1000 - job.created_at) / handled * (job.total - handled)) : null;
+  return { ...job, eta, retryable: rows.filter((i) => i.status === 'failed' && i.retryable).length };
 };
 const foldersOf = (account) => folders.filter((f) => f.account_id === account);
 const pushJob = (job) => emit('job', publicJob(job));
@@ -403,6 +405,8 @@ function step(job) {
   }
   pushJob(job);
   if (job.type === 'scan' && FINAL.includes(job.status) && job.params.autoUnfollow) autoUnfollow(job);
+  if (job.type === 'unfollow' && FINAL.includes(job.status) && job.params.uncollect)
+    createJob({ account: job.account_id, type: 'uncollect', targets: job.items.filter((i) => i.status === 'done').map((i) => i.target_id), params: { authors: true, scan: job.params.scan } });
 }
 
 /** 扫描完直接取关，与后端 scan 的 finish 一致；重试后再次结束只补新命中的 */
@@ -417,7 +421,7 @@ function autoUnfollow(scan) {
       const user = following.find((u) => u.sec_uid === id);
       return user && !kept?.has(id) && !(protectMutual && user.mutual);
     });
-  if (targets.length) createJob({ account: scan.account_id, type: 'unfollow', targets, params: { protectMutual, scan: scan.id } });
+  if (targets.length) createJob({ account: scan.account_id, type: 'unfollow', targets, params: { protectMutual, scan: scan.id, ...(scan.params.uncollect ? { uncollect: true } : {}) } });
 }
 
 function createJob({ account, type, targets = [], params = {} }) {
@@ -431,6 +435,7 @@ function createJob({ account, type, targets = [], params = {} }) {
   }
   if (type === 'sync') ids = params.kinds ?? ['following', 'follower', 'work', 'like', 'collect', 'watchlater'];
   if (type === 'folder-create') ids = [params.name];
+  if (type === 'uncollect' && params.authors) ids = items.collect.filter((a) => targets.includes(a.author_sec_uid)).map((a) => a.aweme_id);
   const job = {
     id: `job-${++jobSeq}`,
     account_id: account,
@@ -579,6 +584,11 @@ function handle(method, path, q, body) {
     return found;
   };
   let m;
+  if (path === '/api/cleanups/collected') {
+    const authors = new Map();
+    if (q.account === 'mock-1') for (const a of items.collect) authors.set(a.author_sec_uid, (authors.get(a.author_sec_uid) ?? 0) + 1);
+    return { synced_at: Math.floor(Date.now() / 1000), authors: [...authors] };
+  }
   if (path === '/api/cleanups' || path.startsWith('/api/cleanups/')) return history(method, path, q, body);
   if (path === '/api/health') return { ok: true, app: 'douyin-manager', demo: true };
   if (path === '/api/accounts') {

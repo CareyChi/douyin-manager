@@ -47,6 +47,10 @@ CREATE TABLE IF NOT EXISTS cleanups(id TEXT PRIMARY KEY NOT NULL, record TEXT NO
 CREATE TABLE IF NOT EXISTS cleanup_hits(cleanup_id TEXT NOT NULL REFERENCES cleanups(id) ON DELETE CASCADE, sec_uid TEXT NOT NULL, outcome TEXT NOT NULL, PRIMARY KEY(cleanup_id,sec_uid));
 -- 独立于导入副本，删除、重导同一记录不能恢复用户手动移出的白名单；随本机账号删除，重新添加后能再次合并。
 CREATE TABLE IF NOT EXISTS cleanup_merges(id TEXT NOT NULL, account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE, PRIMARY KEY(id,account_id));
+-- 导入同一次扫描时，文件里比现有更新的逐人结果；不改动原快照与本机任务。done_at 不晚于收到时，source_at 是文件里的原时间。
+CREATE TABLE IF NOT EXISTS cleanup_outcomes(cleanup_id TEXT NOT NULL, sec_uid TEXT NOT NULL, outcome TEXT NOT NULL, run TEXT NOT NULL, message TEXT NOT NULL, done_at INTEGER NOT NULL, source_at INTEGER NOT NULL, PRIMARY KEY(cleanup_id,sec_uid));
+CREATE TRIGGER IF NOT EXISTS tr_outcomes_job AFTER DELETE ON jobs BEGIN DELETE FROM cleanup_outcomes WHERE cleanup_id=old.id; END;
+CREATE TRIGGER IF NOT EXISTS tr_outcomes_cleanup AFTER DELETE ON cleanups BEGIN DELETE FROM cleanup_outcomes WHERE cleanup_id=old.id; END;
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL);
 `;
 const keys = { accounts:['id'], users:['sec_uid'], items:['aweme_id'], user_rel:['account_id','kind','sec_uid'],

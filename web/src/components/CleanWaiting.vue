@@ -18,7 +18,7 @@ const props = defineProps({
   /** 正在保存“直接取关”的改动 */
   changing: Boolean,
 });
-defineEmits(['now', 'back', 'direct']);
+defineEmits(['now', 'back', 'change']);
 
 const progress = computed(() => props.sync?.progress?.following ?? null);
 const hint = computed(() => {
@@ -32,6 +32,7 @@ const joiner = computed(() => (props.job.params.mode === 'all' ? '同时满足' 
 <template>
   <div class="waiting">
     <h2 aria-live="polite">等关注同步完</h2>
+    <slot />
     <p class="muted">{{ hint }}</p>
     <ProgressBar v-if="sync" class="bar" :value="progress?.read ?? 0" :max="progress?.total || 1" :paused="sync.status !== 'running'" label="关注同步进度" />
     <p v-if="progress" class="aux">已读 {{ formatNumber(progress.read) }}<template v-if="progress.total"> / {{ formatNumber(progress.total) }}</template></p>
@@ -39,7 +40,10 @@ const joiner = computed(() => (props.job.params.mode === 'all' ? '同时满足' 
     <ul class="picked">
       <li v-for="key in job.params.conditions" :key="key"><span class="swipe is-on">{{ CONDITIONS[key].short }}</span></li>
     </ul>
-    <UiSwitch class="direct" :disabled="changing" :model-value="Boolean(job.params.autoUnfollow)" @update:model-value="$emit('direct', $event)">扫描完直接取关<span class="aux">（不审核）</span></UiSwitch>
+    <div class="options">
+      <UiSwitch :disabled="changing" :model-value="Boolean(job.params.autoUnfollow)" @update:model-value="$emit('change', { autoUnfollow: $event })">扫描完直接取关<span class="aux">（不审核）</span></UiSwitch>
+      <UiSwitch :disabled="changing" :model-value="Boolean(job.params.uncollect)" @update:model-value="$emit('change', { uncollect: $event })">取关后取消收藏他们的作品</UiSwitch>
+    </div>
     <div class="controls">
       <UiButton v-if="!sync" variant="solid" :icon="RefreshCw" @click="pickSync('/following')">同步</UiButton>
       <UiButton :icon="ScanSearch" :disabled="!read || changing" @click="$emit('now')">先扫描已读到的</UiButton>
@@ -71,7 +75,10 @@ h2 {
   display: inline-block;
   padding: 2px 8px;
 }
-.direct {
+.options {
+  display: grid;
+  justify-items: start;
+  gap: var(--s3);
   margin-top: var(--s5);
 }
 .controls {

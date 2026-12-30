@@ -1,6 +1,6 @@
 <script setup>
 // 第二步：扫描进度与刚命中的人。
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed } from 'vue';
 import { Pause, Play, X } from '@lucide/vue';
 import AnimatedNumber from './AnimatedNumber.vue';
 import ConditionTally from './ConditionTally.vue';
@@ -12,10 +12,11 @@ import { codesOf, shortReason, tally } from './cleanState.js';
 import { accounts, connectAccount, confirm, jobAction, openUser } from '../stores.js';
 import { formatDuration, formatNumber } from '../format.js';
 
-import { isJobConnected, syncProgress } from './jobUtils.js';
+import { useNow } from './jobResults.js';
+import { isJobConnected, syncProgress, timeLeft } from './jobUtils.js';
 
 const props = defineProps({
-  /** 正在保存“直接取关”的改动 */
+  /** 正在保存开关的改动 */
   changing: Boolean,
   job: { type: Object, required: true },
   /** 命中用户，按发现顺序，含 reasons */
@@ -23,7 +24,7 @@ const props = defineProps({
   processed: { type: Number, default: 0 },
   unknown: { type: Number, default: 0 },
 });
-defineEmits(['direct']);
+defineEmits(['change']);
 
 const connected = computed(() => isJobConnected(props.job, accounts.list));
 const title = computed(() => {
@@ -39,26 +40,10 @@ const reading = computed(() => (props.job.total ? null : syncProgress(props.job)
 const perCondition = computed(() => tally(props.hits.map(codesOf), props.job.params.conditions));
 const latest = computed(() => [...props.hits].reverse().slice(0, 6));
 
-// 按本次看到的速度估算剩余时间
-const now = ref(Date.now());
-let mark = null;
-watch(
-  () => [props.job.status, props.processed],
-  ([status, processed]) => {
-    if (status !== 'running' || !processed) mark = null;
-    else mark ??= { at: Date.now(), processed };
-  },
-  { immediate: true },
-);
-const timer = setInterval(() => (now.value = Date.now()), 1000);
-onBeforeUnmount(() => clearInterval(timer));
-
+const now = useNow();
 const remaining = computed(() => {
-  if (!mark || props.job.status !== 'running') return '';
-  const done = props.processed - mark.processed;
-  const elapsed = (now.value - mark.at) / 1000;
-  if (done < 3 || elapsed < 2) return '';
-  return `剩余约 ${formatDuration(((props.job.total - props.processed) * elapsed) / done)}`;
+  const left = timeLeft(props.job, now.value);
+  return left ? `剩余约 ${formatDuration(left)}` : '';
 });
 
 async function cancel() {
@@ -76,13 +61,14 @@ async function cancel() {
 const resumeIn = computed(() => {
   const at = props.job.resume_at;
   if (props.job.status !== 'paused' || !at) return '';
-  return `${formatDuration(Math.max(0, at - now.value / 1000))}后自动继续`;
+  return `${formatDuration(Math.max(0, at - now.value))}后自动继续`;
 });
 </script>
 
 <template>
   <div class="scan">
     <h2 aria-live="polite">{{ title }}</h2>
+    <slot />
     <p class="hits">
       <span class="swipe is-on"><AnimatedNumber :value="hits.length" /></span>
       <span class="unit">人命中</span>
@@ -94,7 +80,7 @@ const resumeIn = computed(() => {
       <span v-if="job.total">已查 {{ formatNumber(processed) }} / {{ formatNumber(job.total) }}</span>
       <span v-else-if="reading">已读 {{ formatNumber(reading.read) }} / {{ formatNumber(reading.total) }}</span>
       <span v-if="unknown">未能判断 {{ formatNumber(unknown) }}</span>
-      <span>{{ remaining || resumeIn || (reading?.left != null ? `剩余约 ${formatDuration(reading.left)}` : '') }}</span>
+      <span>{{ remaining || resumeIn }}</span>
     </p>
     <p v-if="job.status === 'paused' && job.message && job.message !== '已暂停'" class="message" role="status">{{ job.message }}</p>
 
@@ -105,7 +91,10 @@ const resumeIn = computed(() => {
       <UiButton variant="ghost" :icon="X" @click="cancel">取消扫描</UiButton>
     </div>
 
-    <UiSwitch class="direct" :disabled="changing" :model-value="Boolean(job.params.autoUnfollow)" @update:model-value="$emit('direct', $event)">扫描完直接取关<span class="aux">（不审核）</span></UiSwitch>
+    <div class="options">
+      <UiSwitch :disabled="changing" :model-value="Boolean(job.params.autoUnfollow)" @update:model-value="$emit('change', { autoUnfollow: $event })">扫描完直接取关<span class="aux">（不审核）</span></UiSwitch>
+      <UiSwitch :disabled="changing" :model-value="Boolean(job.params.uncollect)" @update:model-value="$emit('change', { uncollect: $event })">取关后取消收藏他们的作品</UiSwitch>
+    </div>
 
     <TransitionGroup tag="ul" name="list" class="feed">
       <li v-for="u in latest" :key="u.sec_uid">
@@ -162,7 +151,10 @@ h2 {
   gap: var(--s2);
   margin-top: var(--s4);
 }
-.direct {
+.options {
+  display: grid;
+  justify-items: start;
+  gap: var(--s3);
   margin-top: var(--s5);
 }
 .feed {

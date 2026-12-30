@@ -339,3 +339,15 @@ test('预留后确定未发送的写入退回每日次数',async t=>{
   await until(()=>q.get(id).status==='paused');
   assert.deepEqual(sent,['x']);assert.match(q.get(id).message,/每日写入上限/);
 });
+test('预计完成时刻：按近期速度推算，成批完成也能算出，结束后清除',async t=>{
+  t.mock.timers.enable({apis:['Date'],now:1e12});
+  const {queue,events}=setup(t);let calls=0;
+  // 前 20 个每秒一个，之后每 400 秒完成一批 20 个
+  queue.register('tick',{kind:'read',run(){calls++;t.mock.timers.setTime(1e12+(calls<=20?calls*1000:20e3+Math.floor((calls-1)/20)*400e3));return {};}});
+  const {id}=queue.create({account:'test',type:'tick',targets:Array.from({length:100},(_,i)=>'x'+i)});
+  for(let i=0;i<800&&queue.get(id).status!=='done';i++)await sleep(5);
+  const eta=n=>events.find(([type,j])=>type==='job'&&j.id===id&&j.done===n)[1].eta;
+  assert.equal(eta(1),null);assert.equal(eta(10),1e9+10+90);
+  assert.equal(eta(60),1e9+820+800,'只看近期，不受开头速度影响');
+  assert.equal(queue.get(id).eta,null);
+});

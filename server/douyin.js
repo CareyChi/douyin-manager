@@ -1,5 +1,6 @@
 // 把平台响应收窄为本地模型。字段缺失不等同于零，更不能据此清空关系。
 const messages = { login: '请登录账号', disconnected:'浏览器连接已断开，请重新连接', limited: '请求受限', captcha: '需要人工验证，请在浏览器窗口中完成', banned: '账号已封禁', notfound: '账号或内容不存在', failed: '请求失败', 'unknown-write':'写入结果未知，未自动重试，请先在抖音核对' };
+import { uncollectAuthors } from './uncollect.js';
 export class DouyinError extends Error {
   constructor(kind, message = messages[kind]) {
     super(message);
@@ -215,6 +216,7 @@ function validateWrite(type,p,targets) {
   if(type==='set-visibility' && !Object.hasOwn(visibilityAction,p.visibility)) bad('请选择可见范围');
   if(type==='move-collect') oneId(p.folder_id);
   if(type==='unfollow' && p.protectMutual!=null && typeof p.protectMutual!=='boolean') bad('互关保护值无效');
+  if(type==='unfollow' && p.uncollect!=null && typeof p.uncollect!=='boolean') bad('取消收藏选项无效');
   return type==='folder-create'?['new-folder']:targets;
 }
 async function checkIdentity(ctx,s) {
@@ -246,6 +248,7 @@ function importedHit(ctx,key) {
     JOIN accounts a ON a.id=? AND a.sec_uid=json_extract(c.summary,'$.account.sec_uid') AND a.sec_uid!=''
     WHERE h.cleanup_id=? AND h.sec_uid=?`).get(ctx.account,scan,key);
 }
+const followed=new WeakMap();
 async function performWrite(ctx,type,key) {
   const {account:a,db,params:p}=ctx;
   const s=await ctx.session();
@@ -255,12 +258,15 @@ async function performWrite(ctx,type,key) {
   const write={dispatched:false,once:type==='folder-create',beforeSendError:null,request:(m,path,params)=>s.request(m,path,{...params,expectLogin,beforeSend:()=>{
     try {
       // 核验之后、发送之前仍可能刚被加入白名单，在发送的同一刻再查一次。
-      const reason=type==='unfollow'&&protect();
+      const reason=type==='unfollow'?protect():author&&kept();
       if(reason)throw Object.assign(Error(reason),{kind:'protected'});
       ctx.markSent();write.dispatched=true;
     }
     catch(e){write.beforeSendError=e;throw e;}
   }})};
+  // 按作者取消收藏不能撤销：作者被重新关注或加入白名单就不处理。
+  const author=type==='uncollect'&&p.authors===true?db.items.get(key)?.author_sec_uid:null;
+  const kept=()=>db.whitelist.has(a,author)?'作者在白名单':db.user_rel.get(a,'following',author)?'已重新关注作者':null;
   const person=['unfollow','follow','remove-follower'].includes(type);
   const protection=type==='unfollow'?(await import('./clean.js')).protectionReason:null;
   const protect=mutual=>protection(db,a,key,{protectMutual:p.protectMutual!==false,mutual});
@@ -276,6 +282,7 @@ async function performWrite(ctx,type,key) {
       const reason=protect();if(reason)return skip(reason);
     }
     if(type==='remove-follower'&&!db.user_rel.get(a,'follower',key))return skip('不在此账号的粉丝列表');
+    if(author){const reason=kept()||followed.get(ctx)?.get(author)&&'已重新关注作者';if(reason)return skip(reason);}
     await ctx.waitWrite();
     expectLogin=await s.loginToken?.();
     if(person){
@@ -352,6 +359,18 @@ async function performWrite(ctx,type,key) {
     if(!r||!i)return skip('此账号当前列表中无该作品，请先同步');
     if(kind==='work' && i.author_sec_uid!==self.sec_uid)bad('只可操作当前账号自己的作品');
     if(['unlike','uncollect'].includes(type)&&(!Number.isSafeInteger(i.type)||i.type<0))bad('未取得作品类型，未操作');
+    if(author){
+      let reason=kept();
+      // 可能在手机上重新关注过，每个作者向抖音核对一次；已注销或封禁的查不到，视为未关注。
+      const checked=followed.get(ctx)??new Map();followed.set(ctx,checked);
+      if(!reason&&!checked.has(author)){
+        try{const {follow_status:v}=await getUser(s,author);if(![0,1,2,4].includes(v))bad('未能核对作者的关注关系');checked.set(author,v!==0);}
+        catch(e){if(!(e.kind==='notfound'&&e.platformCode===3170||e.kind==='banned'&&e.platformCode===9))throw e;checked.set(author,false);}
+        ctx.checkpoint();
+      }
+      if(!reason&&checked.get(author))reason='已重新关注作者';
+      if(reason)return skip(reason);
+    }
     const folder=type==='move-collect'?db.folders.get(a,p.folder_id):null;
     if(type==='move-collect'&&!folder)bad('此账号的目标收藏夹不存在');
     if(folder && r.folder_id===folder.id)return skip('已在目标收藏夹');
@@ -372,6 +391,10 @@ async function performWrite(ctx,type,key) {
 }
 export function registerWrites(queue) {
   for(const type of ['unfollow','follow','remove-follower',...Object.keys(relationFor),'folder-create','folder-rename','folder-delete']){
-    queue.register(type,{kind:'write',prepare:(ctx,targets)=>validateWrite(type,ctx.params,targets),run:(ctx,item)=>runWrite(ctx,type,item.target_id)});
+    queue.register(type,{kind:'write',
+      prepare:(ctx,targets)=>type==='uncollect'&&ctx.params.authors===true?uncollectAuthors.prepare(ctx,targets):validateWrite(type,ctx.params,targets),
+      run:(ctx,item)=>runWrite(ctx,type,item.target_id),
+      ...(type==='uncollect'?{ready:uncollectAuthors.ready}:{}),
+      ...(type==='unfollow'?{finish:ctx=>uncollectAuthors.afterUnfollow(queue,ctx)}:{})});
   }
 }

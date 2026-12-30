@@ -1,7 +1,9 @@
 <script setup>
 // 清理关注：选条件 → 扫描 → 确认取关，同一画面里左侧点阵连续过渡。
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue';
-import { History, ShieldCheck, UserMinus } from '@lucide/vue';
+import { ArrowLeft, Download, History, Plus, ShieldCheck, Upload, UserMinus } from '@lucide/vue';
+import { useRoute, useRouter } from 'vue-router';
+import CleanOthers from '../components/CleanOthers.vue';
 import CleanReview from '../components/CleanReview.vue';
 import CleanRun from '../components/CleanRun.vue';
 import CleanScan from '../components/CleanScan.vue';
@@ -11,7 +13,9 @@ import PageShell from '../components/PageShell.vue';
 import ScanMatrix from '../components/ScanMatrix.vue';
 import StateView from '../components/StateView.vue';
 import UiButton from '../components/UiButton.vue';
-import { CONDITIONS, byCondition, codesOf, estimateScan, estimateWrite, keptIds, loadSaved, persist, saveKept, previewer, review, shortReason, tally, tintOf, wordListError } from '../components/cleanState.js';
+import UiSwitch from '../components/UiSwitch.vue';
+import { CONDITIONS, byCondition, codesOf, collectedOf, estimateScan, estimateWrite, keptIds, loadSaved, persist, saveKept, previewer, review, shortReason, tally, tintOf, wordListError } from '../components/cleanState.js';
+import { pickExport, pickImport } from '../components/taskEntry.js';
 import { useCleanItems } from '../components/cleanItems.js';
 import { BULK, captureSubmission, readPages } from '../submission.js';
 import { api, on } from '../api.js';
@@ -19,7 +23,10 @@ import { account, accounts, activeJobs, attempt, closeUser, confirm, connectAcco
 import { formatAgo, formatDuration, formatNumber } from '../format.js';
 
 const ACTIVE = ['queued', 'running', 'paused'];
+const RANK = { running: 0, paused: 1, queued: 2 };
 const accountId = computed(() => accounts.currentId);
+const route = useRoute();
+const router = useRouter();
 const connected = computed(() => account.value?.connected !== false);
 
 // ---- 全部关注（点阵与名单都要用） ----
@@ -139,7 +146,18 @@ async function restoreJobs() {
 }
 
 const mine = (type) => ownJobs.value.find((j) => j.type === type && (type !== 'unfollow' || j.params?.scan));
-const scanJob = computed(() => mine('scan') ?? null);
+// 可以有多个扫描排队：先显示正在进行的，再是暂停、最早排队的；都结束了显示最近一次
+const activeScans = computed(() => ownJobs.value.filter((j) => j.type === 'scan' && ACTIVE.includes(j.status))
+  .sort((a, b) => RANK[a.status] - RANK[b.status] || a.created_at - b.created_at));
+const scanJob = computed(() => activeScans.value[0] ?? mine('scan') ?? null);
+/** 另有扫描在进行时，上一次扫描如果还没处理 */
+const unhandled = computed(() => {
+  if (!activeScans.value.length) return null;
+  const last = ownJobs.value.find((j) => j.type === 'scan' && !ACTIVE.includes(j.status) && j.done);
+  return last && last.id !== saved.dismissedScan && !ownJobs.value.some((u) => u.type === 'unfollow' && u.params?.scan === last.id) ? last : null;
+});
+/** 其他扫描的取关还在进行 */
+const otherRun = computed(() => ownJobs.value.find((j) => j.type === 'unfollow' && j.params?.scan && j.params.scan !== scanJob.value?.id && ACTIVE.includes(j.status)) ?? null);
 // 历史页也能为其他扫描建立取关任务，主流程只接管最近一次本机扫描。
 const runJob = computed(() => scanJob.value
   ? ownJobs.value.find(j => j.type === 'unfollow' && j.params?.scan === scanJob.value.id) ?? null
@@ -157,13 +175,16 @@ watch(
 const scan = useCleanItems(scanJob);
 const run = useCleanItems(runJob);
 
-const stage = computed(() => {
+const current = computed(() => {
   if (runJob.value && (ACTIVE.includes(runJob.value.status) || runJob.value.id !== saved.dismissedRun)) return 'run';
   const job = scanJob.value;
   if (job && ACTIVE.includes(job.status)) return 'scan';
   if (job && job.id !== saved.dismissedScan) return 'review';
   return 'setup';
 });
+/** 不影响当前任务，另选条件新建一个扫描 */
+const adding = computed(() => route.query.new !== undefined);
+const stage = computed(() => (adding.value ? 'setup' : current.value));
 
 // ---- 扫描结果 ----
 
@@ -353,13 +374,21 @@ async function startScan(params) {
   await attempt(async () => {
     dropSelection();
     filter.value = 'all';
+    const queued = activeScans.value.length > 0;
     await startJob('scan', [], params, { account: accountId.value });
+    if (queued) toast('已加入排队，当前扫描结束后开始');
+    if (adding.value) router.replace('/clean');
   });
   starting.value = false;
 }
 /** 扫描完不经审核直接取关；影响大，不记住，每次重新打开 */
 const direct = ref(false);
-watch([accountId, stage], () => (direct.value = false));
+/** 取关后取消收藏这些人的作品；不记住，每次重新打开 */
+const uncollect = ref(false);
+watch([accountId, stage], () => (direct.value = uncollect.value = false));
+/** 审核时的同一选择，初值沿用扫描时的 */
+const reviewUncollect = ref(false);
+watch([accountId, () => scanJob.value?.id, () => Boolean(scanJob.value?.params.uncollect)], ([, , on]) => (reviewUncollect.value = on), { immediate: true });
 /** 已设好条件，正等关注同步完 */
 const waiting = computed(() => stage.value === 'scan' && scanJob.value.status === 'queued' && Boolean(scanJob.value.params.afterSync));
 async function leaveWaiting() {
@@ -378,21 +407,25 @@ async function scanNow() {
   await startScan(params);
 }
 
-const confirmDirect = ({ conditions, mode, protectMutual }, confirmText) =>
+const confirmDirect = ({ conditions, mode, protectMutual, uncollect: also }, confirmText) =>
   confirm({
     title: '扫描完直接取关',
     message: '命中的人不经审核直接取关，判断可能有误。取关后可以在完成页重新关注。',
-    facts: [['条件', conditions.map((k) => CONDITIONS[k].short).join(mode === 'all' ? ' 且 ' : '、')], ['互相关注的人', protectMutual !== false ? '保留' : '不保留']],
+    facts: [['条件', conditions.map((k) => CONDITIONS[k].short).join(mode === 'all' ? ' 且 ' : '、')], ['互相关注的人', protectMutual !== false ? '保留' : '不保留'], ...(also ? [['收藏', '取消他们的作品，不能撤销']] : [])],
     confirmText,
     danger: true,
   });
 /** 扫描途中改主意：打开要确认，关闭立即生效 */
 const changing = ref(false);
-async function changeDirect(on) {
+async function changeOptions(patch) {
   const { id, params } = scanJob.value;
-  if (on && !(await confirmDirect(params, '打开'))) return;
+  if (patch.autoUnfollow && !(await confirmDirect(params, '打开'))) return;
+  // 要审核的，取关前的确认框会写明条数；直接取关时没有下一次确认
+  if (patch.uncollect && params.autoUnfollow && !(await confirm({
+    title: '取关后取消收藏他们的作品', message: '已打开“扫描完直接取关”，不会再确认。取消收藏后不能一键恢复。', confirmText: '打开', danger: true,
+  }))) return;
   changing.value = true;
-  await jobAction.update(id, { autoUnfollow: on });
+  await jobAction.update(id, patch);
   changing.value = false;
 }
 
@@ -402,6 +435,7 @@ async function start(afterSync = false) {
   if (conditions.includes('bio')) Object.assign(params, { keywords: [...words.value], sensitivity, scanPosts });
   if (conditions.includes('keyword')) params.customKeywords = [...customKeywords];
   if (afterSync) params.afterSync = true;
+  if (uncollect.value) params.uncollect = true;
   if (direct.value) {
     if (!(await confirmDirect(params, afterSync ? '同步完自动执行' : '开始'))) return;
     params.autoUnfollow = true;
@@ -409,9 +443,9 @@ async function start(afterSync = false) {
   startScan(params);
 }
 
-/** 重新扫描的结果先给人看，不沿用“直接取关” */
+/** 重新扫描的结果先给人看，不沿用“直接取关”和“取消收藏” */
 const rescan = () => {
-  const { afterSync: _afterSync, autoUnfollow: _autoUnfollow, ...params } = scanJob.value.params;
+  const { afterSync: _afterSync, autoUnfollow: _autoUnfollow, uncollect: _uncollect, ...params } = scanJob.value.params;
   return startScan(params);
 };
 
@@ -451,9 +485,10 @@ async function unfollow() {
     if (!chosen.value.length) return;
   }
   const targets = chosenIds();
+  const also = reviewUncollect.value;
   const guard = captureSubmission({
     ids: targets, account: owner,
-    scope: () => JSON.stringify([judging.value, scanJob.value?.id, filter.value]),
+    scope: () => JSON.stringify([judging.value, scanJob.value?.id, filter.value, reviewUncollect.value]),
     read: async () => {
       // 原因标签只筛选展示；取关对象是整次扫描中已选的人。
       const [items, following, others] = await Promise.all([
@@ -466,13 +501,15 @@ async function unfollow() {
   });
   const facts = [['人数', `${formatNumber(targets.length)} 人`]];
   if (settings.value) facts.push(['预计用时', formatDuration(estimateWrite(targets.length, settings.value))]);
+  if (also) facts.push(['收藏', (await collectedOf(owner, targets)).text]);
+  if (!guard.current()) return;
   const limit = settings.value?.writeDailyLimit;
   const message = limit && targets.length > limit ? `超过每日上限 ${limit} 人，到上限后暂停` : undefined;
   await guard.run(async (people) => {
     if (!(await confirm({ title: `取关 ${formatNumber(targets.length)} 人`, message, facts, people, confirmText: '取关', danger: true }))) return false;
     if (!guard.current()) return false;
     return accounts.list.find((a) => a.id === owner)?.connected !== false || await connectAccount(owner);
-  }, () => startJob('unfollow', targets, { protectMutual: job.params.protectMutual !== false, scan: job.id }, { account: owner }));
+  }, () => startJob('unfollow', targets, { protectMutual: job.params.protectMutual !== false, scan: job.id, ...(also ? { uncollect: true } : {}) }, { account: owner }));
 }
 
 const retryUnknown = () => {
@@ -703,7 +740,13 @@ onBeforeUnmount(offOpen);
     :select-all="selectAll"
     @retry="reload"
   >
-    <template #tools><UiButton :icon="History" @click="$router.push('/clean/history')">清理记录</UiButton></template>
+    <template #tools>
+      <UiButton v-if="adding && current !== 'setup'" :icon="ArrowLeft" variant="ghost" @click="router.replace('/clean')">返回{{ { scan: '当前扫描', review: '审核', run: '取关' }[current] }}</UiButton>
+      <UiButton v-else-if="!adding && current !== 'setup'" :icon="Plus" @click="router.push('/clean?new=1')">新建扫描</UiButton>
+      <UiButton :icon="Upload" @click="pickImport()">导入</UiButton>
+      <UiButton :icon="Download" @click="pickExport()">导出</UiButton>
+      <UiButton :icon="History" @click="router.push('/clean/history')">清理记录</UiButton>
+    </template>
     <div class="clean" :class="layout">
       <div class="field">
         <ScanMatrix
@@ -747,12 +790,14 @@ onBeforeUnmount(offOpen);
             @words="editedWords = $event"
             @reset-words="editedWords = null"
             v-model:direct="direct"
+            v-model:uncollect="uncollect"
+            :queued="activeScans.length > 0"
             @start="start"
           />
 
           <div v-else-if="stage === 'scan'">
-            <CleanWaiting v-if="waiting" :job="scanJob" :read="people.length" :sync="followingSync" :changing="changing" @now="scanNow" @back="leaveWaiting" @direct="changeDirect" />
-            <CleanScan v-else :job="scanJob" :hits="hits" :processed="processed" :unknown="unknown.length" :changing="changing" @direct="changeDirect" />
+            <CleanWaiting v-if="waiting" :job="scanJob" :read="people.length" :sync="followingSync" :changing="changing" @now="scanNow" @back="leaveWaiting" @change="changeOptions"><CleanOthers :queued="activeScans.length - 1" :last="unhandled" :run="otherRun" /></CleanWaiting>
+            <CleanScan v-else :job="scanJob" :hits="hits" :processed="processed" :unknown="unknown.length" :changing="changing" @change="changeOptions"><CleanOthers :queued="activeScans.length - 1" :last="unhandled" :run="otherRun" /></CleanScan>
           </div>
 
           <div v-else-if="stage === 'run'">
@@ -783,6 +828,8 @@ onBeforeUnmount(offOpen);
                   <UiButton size="sm" @click="chooseAgain">重新选条件</UiButton>
                 </span>
               </header>
+              <CleanOthers :run="otherRun" class="also" />
+              <UiSwitch v-if="hits.length" v-model="reviewUncollect" class="also">取关后取消收藏他们的作品</UiSwitch>
               <StateView
                 v-if="!hits.length && !unknown.length"
                 compact
@@ -840,6 +887,9 @@ onBeforeUnmount(offOpen);
   display: flex;
   flex-direction: column;
   min-width: 0;
+}
+.also {
+  margin-bottom: var(--s3);
 }
 .when {
   font-size: var(--fs-head);

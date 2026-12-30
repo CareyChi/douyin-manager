@@ -2,16 +2,18 @@
 // 控制条任务面板内容
 import { computed, ref } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
-import { ArrowRight } from '@lucide/vue';
+import { ArrowRight, Plus } from '@lucide/vue';
 import AnimatedNumber from './AnimatedNumber.vue';
 import JobControls from './JobControls.vue';
 import ProgressBar from './ProgressBar.vue';
 import StateView from './StateView.vue';
 import SyncProgress from './SyncProgress.vue';
+import UiButton from './UiButton.vue';
 import UiImage from './UiImage.vue';
 import { accounts, activeJobs, currentJob, finishedJob, panel } from '../stores.js';
-import { JOB_LABELS, JOB_STATUS, formatDuration } from '../format.js';
-import { describe, isUnknown, ITEM_STATUS, remaining, syncProgress } from './jobUtils.js';
+import { JOB_LABELS, formatDuration } from '../format.js';
+import { newTask } from './taskEntry.js';
+import { describe, isUnknown, ITEM_STATUS, jobStatus, syncProgress, timeLeft } from './jobUtils.js';
 import { useFound, useJobResults, useNow } from './jobResults.js';
 
 const route = useRoute();
@@ -28,7 +30,7 @@ const { items } = useJobResults(
 const handled = computed(() => job.value.done + job.value.failed);
 const elapsed = computed(() => formatDuration((job.value.finished_at ?? now.value) - job.value.created_at));
 const progress = computed(() => syncProgress(job.value));
-const left = computed(() => (job.value.type === 'sync' && progress.value ? progress.value.left : remaining(job.value, items.value)));
+const left = computed(() => timeLeft(job.value, now.value));
 const latest = computed(() =>
   (items.value ?? [])
     .filter((i) => i.done_at && i.status !== 'canceled')
@@ -45,20 +47,21 @@ const enter = () => {
 
 <template>
   <StateView v-if="!job" compact title="没有进行中的任务">
+    <UiButton variant="solid" size="sm" :icon="Plus" @click="newTask.open = true">新建任务</UiButton>
     <RouterLink to="/jobs" class="enter" @click="enter">任务中心<ArrowRight :size="16" aria-hidden="true" /></RouterLink>
   </StateView>
   <div v-else class="panel-job">
     <div v-if="shown.length > 1" class="tabs" role="group" aria-label="切换任务">
       <button v-for="j in shown" :key="j.id" type="button" :aria-pressed="j.id === job.id" @click="picked = j.id">
         <span class="swipe" :class="{ 'is-on': j.id === job.id }">{{ JOB_LABELS[j.type] ?? j.type }}</span>
-        <span class="aux">{{ JOB_STATUS[j.status] }}</span>
+        <span class="aux">{{ jobStatus(j, activeJobs) }}</span>
       </button>
     </div>
 
     <div class="headline">
       <p>
         <strong>{{ JOB_LABELS[job.type] ?? job.type }}</strong>
-        <span class="muted">{{ JOB_STATUS[job.status] }}<template v-if="accounts.list.length > 1"> · {{ accountName(job.account_id) }}</template></span>
+        <span class="muted">{{ jobStatus(job, activeJobs) }}<template v-if="accounts.list.length > 1"> · {{ accountName(job.account_id) }}</template></span>
       </p>
       <p v-if="job.total" class="count"><AnimatedNumber :value="handled" /><span class="muted"> / {{ job.total }}</span></p>
     </div>

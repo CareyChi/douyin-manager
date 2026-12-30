@@ -1,14 +1,14 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
-import { Plus, RefreshCw, Settings2, X } from '@lucide/vue';
+import { Plus, Settings2, X } from '@lucide/vue';
 import AnimatedNumber from './AnimatedNumber.vue';
-import { pickSync } from './syncPicker.js';
+import { newTask } from './taskEntry.js';
 import JobChip from './JobChip.vue';
 import JobPanel from './JobPanel.vue';
 import UiButton from './UiButton.vue';
 import UiImage from './UiImage.vue';
-import { account, accounts, attempt, currentJob, finishedJob, isSyncing, page, panel, pickAll, pickingAll, selection, switchAccount, theme } from '../stores.js';
+import { account, accounts, attempt, currentJob, finishedJob, page, panel, pickAll, pickingAll, selection, switchAccount, theme } from '../stores.js';
 import { easeOut, tween } from '../motion.js';
 
 const NAV = [
@@ -176,11 +176,6 @@ function pick(id) {
   menuOpen.value = false;
 }
 
-// ---- 同步 ----
-
-const syncing = computed(() => isSyncing(accounts.currentId));
-const sync = () => pickSync(route.path);
-
 // ---- 选择操作 ----
 
 const running = ref(null);
@@ -262,9 +257,7 @@ watch(
             </div>
           </Transition>
         </div>
-        <button type="button" class="icon" aria-label="同步" title="同步" :disabled="!account" @click="sync">
-          <RefreshCw :size="18" :class="{ spin: syncing }" aria-hidden="true" />
-        </button>
+        <button type="button" class="new" title="新建任务" :disabled="!account" @click="newTask.open = true"><Plus :size="16" aria-hidden="true" />新建</button>
         <JobChip />
       </div>
 
@@ -416,6 +409,21 @@ nav {
 .icon:hover:not(:disabled) {
   background: var(--hover);
 }
+.new {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s1);
+  height: 40px;
+  padding: 0 var(--s3);
+  border-radius: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.new:hover:not(:disabled) {
+  background: var(--hover);
+}
+.new:disabled,
 .icon:disabled {
   opacity: 0.45;
 }

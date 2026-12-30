@@ -1,12 +1,13 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { useRoute } from 'vue-router';
-import { UserPlus } from '@lucide/vue';
+import { Plus, UserPlus } from '@lucide/vue';
 import JobRecord from '../components/JobRecord.vue';
 import PageShell from '../components/PageShell.vue';
 import UiButton from '../components/UiButton.vue';
 import { api, on } from '../api.js';
 import { accounts, attempt, confirm, dialog, JOB_PAGE, jobList, jobs, loadJobs, selection, toast } from '../stores.js';
+import { newTask } from '../components/taskEntry.js';
 import { startRefollow } from '../components/cleanState.js';
 import { useNow } from '../components/jobResults.js';
 
@@ -179,6 +180,7 @@ const actions = [{ key: 'follow', label: '重新关注', icon: UserPlus, run: re
     empty-title="还没有任务"
     @retry="load"
   >
+    <template #tools><UiButton variant="solid" :icon="Plus" @click="newTask.open = true">新建任务</UiButton></template>
     <ol class="timeline">
       <JobRecord
         v-for="job in sorted"

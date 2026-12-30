@@ -7,6 +7,9 @@ import ControlBar from './components/ControlBar.vue';
 import DetailHost from './components/DetailHost.vue';
 import { autoConnect } from './components/connectFlow.js';
 import SyncDialog from './components/SyncDialog.vue';
+import ExportDialog from './components/ExportDialog.vue';
+import NewTaskDialog from './components/NewTaskDialog.vue';
+import { files, newTask } from './components/taskEntry.js';
 import { syncPicker } from './components/syncPicker.js';
 import ToastHost from './components/ToastHost.vue';
 import { attempt, closeUser, detail, dialog, dismissConfirm, initStores, page, panel, pickAll, pickingAll, selection, stepUser } from './stores.js';
@@ -54,4 +57,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
   <ConfirmDialog />
   <AccountDialog />
   <SyncDialog v-if="syncPicker.open" />
+  <NewTaskDialog v-if="newTask.open" />
+  <ExportDialog v-if="files.exporting" />
 </template>

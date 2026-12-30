@@ -1,13 +1,14 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
-import { ArrowLeft, Download, Trash2, Upload, UserMinus, UserPlus } from '@lucide/vue';
+import { ArrowLeft, BookmarkX, Download, Trash2, Upload, UserMinus, UserPlus } from '@lucide/vue';
 import { useRoute, useRouter } from 'vue-router';
 import { api, on } from '../api.js';
-import { account, accounts, closeUser, confirm, connectAccount, dismissConfirm, getJob, jobList, openUser, selection, startCleanupUnfollow, startJob, switchAccount, toast } from '../stores.js';
+import { account, accounts, closeUser, confirm, connectAccount, dismissConfirm, getJob, jobList, openUser, selection, startCleanupUncollect, startCleanupUnfollow, startJob, switchAccount, toast } from '../stores.js';
 import { captureSubmission } from '../submission.js';
 import { formatDuration, formatNumber } from '../format.js';
 import { chooseAccount } from '../components/connectFlow.js';
-import { CONDITIONS, byCondition, codesOf, estimateWrite, keptIds, startRefollow, tintOf } from '../components/cleanState.js';
+import { CONDITIONS, byCondition, codesOf, collectedOf, estimateWrite, keptIds, startRefollow, tintOf } from '../components/cleanState.js';
+import { files, pickExport, pickImport } from '../components/taskEntry.js';
 import CleanReview from '../components/CleanReview.vue';
 import HistoryRun from '../components/HistoryRun.vue';
 import LoadMore from '../components/LoadMore.vue';
@@ -22,11 +23,9 @@ const recordId = computed(() => route.params.id || null);
 const owner = computed(() => accounts.currentId);
 const identity = computed(() => JSON.stringify([owner.value, account.value?.sec_uid]));
 const online = computed(() => Boolean(account.value?.connected));
-// 与后端导入文件上限一致
-const importLimit = 64 * 1024 * 1024;
 const records = shallowRef([]), record = shallowRef(null), state = ref('loading'), error = ref('');
 const condition = ref('all'), outcome = ref('all'), limit = ref(60), hover = ref(null);
-const picker = ref(null), busy = ref(false);
+const busy = ref(false);
 const outcomes = { done: '已取关', failed: '取关失败', skipped: '跳过', pending: '未执行', kept: '保留', refollowed: '已重新关注' };
 const stamp = t => t ? new Date(t * 1000).toLocaleString('zh-CN', { hour12: false }) : '—';
 const phase = r => r.status === 'canceled' ? '扫描已取消' : r.status === 'failed' ? (r.processed < r.total ? '扫描中断' : '扫描有失败项') : '';
@@ -34,7 +33,7 @@ const labels = r => r.conditions.map(c => CONDITIONS[c].short);
 const sameSource = r => Boolean(r && account.value?.sec_uid && account.value.sec_uid === r.account.sec_uid);
 // 新建和继续操作还要求账号在线；已有任务掉线时照常显示。
 const sameLogin = r => sameSource(r) && online.value;
-const auditing = ref(false), protectMutual = ref(true), submitted = ref(null);
+const auditing = ref(false), protectMutual = ref(true), alsoUncollect = ref(false), submitted = ref(null);
 const run = computed(() => {
   const id = record.value?.id;
   if (!id || !owner.value || !sameSource(record.value)) return null;
@@ -146,6 +145,7 @@ watch(online, connected => {
   if (auditing.value) exitAudit(); else if (!sending) selection.clear();
 }, { flush:'sync' });
 const offReconnect = on('reconnect', () => load(true));
+watch(() => files.imported, () => load(true));
 let timer;
 // 打开单条记录时，只有可能改到它的任务才重读。
 function affects(j) {
@@ -172,43 +172,6 @@ async function withBusy(fn) {
   catch(e) { if (here(gen)) toast(e.message, {type:'error'}); }
   finally { if (here(gen)) busy.value = false; }
 }
-function download() {
-  return withBusy(async valid => {
-    const id = recordId.value, accountId = owner.value;
-    if (!await confirm({ title:id ? '导出本次清理' : '导出全部记录', message:'JSON 文件含关注者昵称、判断依据和白名单，未加密。请妥善保存。', confirmText:'导出' }) || !valid()) return;
-    const { blob, name } = await api.exportCleanups(accountId, id);
-    if (!valid()) return;
-    if (!id && blob.size > importLimit) throw new Error('全部记录超过 64 MB 的导入上限，请打开记录逐条导出');
-    const url = URL.createObjectURL(blob), a = document.createElement('a');
-    a.href = url; a.download = name; document.body.append(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  });
-}
-function importFiles(event) {
-  const files = Array.from(event.target.files ?? []); event.target.value = '';
-  if (!files.length) return;
-  return withBusy(async valid => {
-    const ids = []; let added = 0, skipped = 0, whitelisted = 0;
-    const errors = [];
-    for (const file of files) {
-      try {
-        if (file.size > 64 * 1024 * 1024) throw new Error('文件超过 64 MB');
-        const raw = await file.text();
-        if (!valid()) return;
-        let body;
-        try { body = JSON.parse(raw); } catch { throw new Error('不是有效的 JSON 文件'); }
-        const r = await api.importCleanups(body);
-        if (!valid()) return;
-        added += r.added; skipped += r.skipped; whitelisted += r.whitelisted ?? 0; ids.push(...r.ids);
-      } catch(e) { if (!valid()) return; errors.push(file.name + '：' + e.message); }
-    }
-    await load();
-    if (!valid()) return;
-    toast('新增 ' + added + ' 条，跳过 ' + skipped + ' 条' + (whitelisted ? '；已合并 ' + whitelisted + ' 位白名单用户' : ''));
-    if (errors.length) toast(errors.join('；'), { type:'error' });
-    if (ids.length === 1) await router.push(toRecord(ids[0]));
-  });
-}
 function remove(r) {
   if (!r.imported) return;
   return withBusy(async valid => {
@@ -230,7 +193,7 @@ function refollow() {
       const knownRuns = new Set(fresh.local_runs ?? (fresh.imported ? [] : fresh.runs));
       return fresh.hits_list.filter(u => u.outcome === 'done' && runs.has(u.sec_uid)
         && (condition.value === 'all' || u.evidence.some(e => e.code === condition.value))
-        && runs.get(u.sec_uid) === u.run && local.has(u.run) === knownRuns.has(u.run) && (saved.imported || knownRuns.has(u.run)));
+        && runs.get(u.sec_uid) === u.run && local.has(u.run) === knownRuns.has(u.run));
     };
     const guard = captureSubmission({
       ids:targets, account:accountId,
@@ -278,12 +241,38 @@ function refollow() {
 function exitAudit() {
   auditing.value = false; selection.clear(); condition.value = outcome.value = 'all';
 }
+// 不会恢复成已收藏，所以确认框写明条数；提交时后端再核对名单仍是已取关。
+async function uncollect() {
+  if (!canFollow.value || !eligible.value.length || !selection.size) return;
+  await withBusy(async valid => {
+    const saved = record.value, accountId = owner.value, white = new Set(record.value.whitelist.map(u => u.sec_uid));
+    const people = selection.items().filter(u => !white.has(u.sec_uid)), targets = people.map(u => u.sec_uid), kept = selection.size - people.length;
+    if (!targets.length) { toast('所选的人都在白名单里'); return; }
+    const guard = captureSubmission({
+      ids: targets, account: accountId,
+      scope: () => JSON.stringify([generation,recordId.value,identity.value,online.value,condition.value,outcome.value]),
+      read: async () => {
+        const fresh = await api.cleanup(saved.id), protectedIds = new Set(fresh.whitelist.map(u => u.sec_uid));
+        if (!valid() || !sameLogin(fresh) || fresh.id !== saved.id || fresh.imported !== saved.imported) return [];
+        return fresh.hits_list.filter(u => u.outcome === 'done' && !protectedIds.has(u.sec_uid));
+      },
+    });
+    const { count, synced, text } = await collectedOf(accountId, targets);
+    if (!valid() || !guard.current()) return;
+    if (synced && !count) { toast('收藏里没有这些人的作品'); return; }
+    const facts = [['账号', account.value.nickname], ['人数', formatNumber(targets.length) + ' 人'], ['收藏', text], ...(kept ? [['跳过白名单', formatNumber(kept) + ' 人']] : [])];
+    await guard.run(list => confirm({ title:'取消收藏他们的作品', message:'取消后不能一键恢复。执行前会逐个核对，已重新关注的人不处理。', facts, people:list, confirmText:'取消收藏', danger:true }), async () => {
+      await startCleanupUncollect(saved.id, { account:accountId, targets });
+      if (valid()) { selection.clear(); toast('已加入任务'); }
+    });
+  });
+}
 async function enterAudit() {
   if (!canAudit.value) return;
   await withBusy(async valid => {
     await load(true);
     if (!valid() || !canAudit.value) return;
-    condition.value = outcome.value = 'all'; protectMutual.value = record.value.params.protectMutual !== false;
+    condition.value = outcome.value = 'all'; protectMutual.value = record.value.params.protectMutual !== false; alsoUncollect.value = false;
     selection.clear(); auditing.value = true;
     // 重新关注过的和清理页里手动保留的，默认不勾选
     const kept = keptIds(owner.value, record.value.id);
@@ -299,7 +288,7 @@ function loginSource() {
 async function unfollow() {
   if (!auditing.value || condition.value === 'unknown' || run.value || !reviewable(record.value) || !selection.size) return;
   await withBusy(async valid => {
-    const saved = record.value, accountId = owner.value, keep = protectMutual.value;
+    const saved = record.value, accountId = owner.value, keep = protectMutual.value, also = alsoUncollect.value;
     const allowedKey = r => {
       const excluded = barriers(r,keep);
       // 执行身份和保护判断依赖的字段都要一致，同名记录被换掉时重新确认。
@@ -308,7 +297,7 @@ async function unfollow() {
     const before = allowedKey(saved), targets = selection.ids();
     const guard = captureSubmission({
       ids: targets, account: accountId,
-      scope: () => JSON.stringify([generation,identity.value,online.value,recordId.value,auditing.value,protectMutual.value,condition.value,outcome.value,run.value?.id]),
+      scope: () => JSON.stringify([generation,identity.value,online.value,recordId.value,auditing.value,protectMutual.value,alsoUncollect.value,condition.value,outcome.value,run.value?.id]),
       read: async () => {
         const fresh = await api.cleanup(saved.id);
         if (!valid() || !reviewable(fresh) || fresh.id !== saved.id || fresh.imported !== saved.imported || allowedKey(fresh) !== before) return [];
@@ -319,9 +308,11 @@ async function unfollow() {
     const settings = await api.settings();
     if (!valid() || !guard.current()) return;
     const facts = [['账号',account.value.nickname],['人数',formatNumber(targets.length)+' 人'],['预计用时',formatDuration(estimateWrite(targets.length,settings))]];
+    if (also) facts.push(['收藏', (await collectedOf(accountId, targets)).text]);
+    if (!valid() || !guard.current()) return;
     if (saved.imported) facts.push(['记录来源','导入的记录'],['扫描时间',stamp(saved.created_at)]);
     await guard.run(people => confirm({title:'取关 '+formatNumber(people.length)+' 人',facts,people,confirmText:'取关',danger:true}), async () => {
-      const job = await startCleanupUnfollow(saved.id,{account:accountId,targets,protectMutual:keep});
+      const job = await startCleanupUnfollow(saved.id,{account:accountId,targets,protectMutual:keep,uncollect:also});
       if (!valid()) return;
       submitted.value = job.id; exitAudit();
     });
@@ -332,7 +323,8 @@ async function unfollow() {
 const unselected = computed(() => eligible.value.filter(u => !selection.has(u.sec_uid)).length);
 const hidden = computed(() => canFollow.value ? selection.size - (eligible.value.length - unselected.value) : 0);
 const actions = computed(() => condition.value === 'unknown' || run.value ? [] : auditing.value && selection.size ? [{key:'unfollow',label:'取关 '+formatNumber(selection.size)+' 人',icon:UserMinus,danger:true,disabled:busy.value,run:unfollow}]
-  : !run.value && canFollow.value && selection.size ? [{key:'refollow', label:'重新关注 ' + selection.size + ' 人',icon:UserPlus, disabled:busy.value, run:refollow}] : []);
+  : !run.value && canFollow.value && selection.size ? [{key:'refollow', label:'重新关注 ' + selection.size + ' 人',icon:UserPlus, disabled:busy.value, run:refollow},
+    {key:'uncollect', label:'取消收藏他们的作品',icon:BookmarkX, danger:true, disabled:busy.value, run:uncollect}] : []);
 </script>
 
 <template>
@@ -342,10 +334,9 @@ const actions = computed(() => condition.value === 'unknown' || run.value ? [] :
     <template #tools>
       <UiButton :icon="ArrowLeft" variant="ghost" @click="$router.push(recordId ? home : '/clean')">{{ recordId ? '记录列表' : '清理关注' }}</UiButton>
       <template v-if="!recordId">
-        <input ref="picker" type="file" accept=".json,application/json" multiple hidden aria-label="选择清理记录文件" @change="importFiles">
-        <UiButton :icon="Upload" :disabled="busy" @click="picker.click()">导入记录</UiButton>
+        <UiButton :icon="Upload" :loading="files.importing" @click="pickImport()">导入</UiButton>
       </template>
-      <UiButton :icon="Download" :disabled="busy || state !== 'ready'" @click="download">{{ recordId ? '导出本次' : '导出全部' }}</UiButton>
+      <UiButton :icon="Download" :disabled="recordId && state !== 'ready'" @click="pickExport(recordId ? [recordId] : [])">导出</UiButton>
     </template>
     <template v-if="!recordId">
       <ul class="history-list">
@@ -383,7 +374,7 @@ const actions = computed(() => condition.value === 'unknown' || run.value ? [] :
         </div>
         <div class="review-panel">
           <div class="filters">
-            <label v-if="auditing"><input type="checkbox" v-model="protectMutual"> 保留互相关注的人</label>
+            <span v-if="auditing" class="checks"><label><input type="checkbox" v-model="protectMutual"> 保留互相关注的人</label><label><input type="checkbox" v-model="alsoUncollect"> 取关后取消收藏他们的作品</label></span>
             <label v-else>执行结果 <select v-model="outcome" :disabled="condition === 'unknown'"><option value="all">全部结果</option><option v-for="(label,key) in outcomes" :key="key" :value="key">{{ label }}</option></select></label>
             <span v-if="auditing" class="aux">已选 {{ formatNumber(selection.size) }} 人，可按原因筛选后调整</span>
           </div>
@@ -414,6 +405,7 @@ const actions = computed(() => condition.value === 'unknown' || run.value ? [] :
 .legend i.rest { background:transparent; box-shadow:inset 0 0 0 1.5px var(--dot-soft); }
 .review-panel { min-width:0; }
 .filters { justify-content:space-between; padding-bottom:var(--s2); }
+.checks { display:flex; flex-wrap:wrap; gap:var(--s2) var(--s4); }
 .filters select { margin-left:var(--s1); padding:var(--s1) var(--s2); border-radius:var(--r-control); background:var(--sunken); color:var(--text); }
 @media (max-width:1180px) { .history-layout { gap:var(--s4); } .record-link { grid-template-columns:minmax(120px,1fr) minmax(130px,1fr); } .numbers { grid-column:1/-1; } }
 </style>

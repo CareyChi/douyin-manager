@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { openDb } from './db.js';
 import { createQueue } from './jobs.js';
 import { registerSync } from './sync.js';
-import { listCleanups, cleanupDetail, exportCleanups, importCleanups, deleteCleanup, startCleanupUnfollow, startCleanupRefollow } from './cleanups.js';
+import { listCleanups, cleanupDetail, exportCleanups, importCleanups, collectedAuthors, deleteCleanup, startCleanupUnfollow, startCleanupUncollect, startCleanupRefollow } from './cleanups.js';
 import { registerClean } from './clean.js';
 import { registerWrites } from './douyin.js';
 
@@ -18,8 +18,8 @@ const DIST=path.resolve(import.meta.dirname,'../dist');
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon','.woff2':'font/woff2'};
 const clients=new Set();
 const defaults={theme:'system',keywords:[],browser_path:'',
-  writeMinSeconds:2.5,writeMaxSeconds:4.5,writeBatchSize:0,writeBatchRestSeconds:0,writeDailyLimit:0,
-  readPageMinSeconds:1.5,readPageMaxSeconds:3,readDetailMinSeconds:1.5,readDetailMaxSeconds:3,readRestEvery:0,readRestSeconds:900};
+  writeMinSeconds:2.5,writeMaxSeconds:4,writeBatchSize:0,writeBatchRestSeconds:0,writeDailyLimit:0,
+  readPageMinSeconds:1.5,readPageMaxSeconds:2.5,readDetailMinSeconds:1.5,readDetailMaxSeconds:2.5,readRestEvery:0,readRestSeconds:900};
 export function emit(type,data){
   if(!['account','job','job-item','scan-hit'].includes(type)) throw Error('未知事件');
   const line='event: '+type+'\ndata: '+JSON.stringify(data)+'\n\n';
@@ -82,6 +82,11 @@ export async function createApp({demo=false,port=5178,dataDir=process.env.DM_DAT
   let closing=false,closePromise;
   const cleanDemo=async()=>{if(demoRoot&&path.dirname(path.resolve(demoRoot))===path.resolve(os.tmpdir())&&path.basename(demoRoot).startsWith('douyin-manager-demo-'))await rm(demoRoot,{recursive:true,force:true});};
   try {
+  // 默认上限调低后，只改过下限的旧设置可能比新上限还大，补存原来的上限。
+  for(const [k,before] of [['write',4.5],['readPage',3],['readDetail',3]]){
+    const min=db.settings.get(k+'MinSeconds');
+    if(min>defaults[k+'MaxSeconds']&&db.settings.get(k+'MaxSeconds')==null)db.settings.set(k+'MaxSeconds',Math.max(min,before));
+  }
   const settings=()=>({...defaults,...db.settings.all()});
   const account=(id,allowDeleting=false)=>{valid(idval(id),'缺少账号');if(!allowDeleting&&deleting.has(id))throw err(409,'账号正在移除');const a=db.accounts.get(id);if(!a)throw err(404,'账号不存在');return a;};
   const getSession=async id=>{if(closing)throw err(503,'服务正在关闭');account(id);const s=sessions.get(id);if(!s||!verified.has(id))throw err(409,'请先连接账号','login');return s;};
@@ -262,6 +267,7 @@ export async function createApp({demo=false,port=5178,dataDir=process.env.DM_DAT
         res.setHeader('Content-Disposition','attachment; filename="cleanups-'+date+'.json"');
         return send(res,200,file);
       }
+      if(p==='/api/cleanups/collected'&&m==='GET')return ok(collectedAuthors(db,account(q.account).id));
       if(p==='/api/cleanups/import'&&m==='POST')return ok(importCleanups(db,await bodyOf(req,64*1024*1024)));
       r=/^\/api\/cleanups\/([^/]+)$/.exec(p);
       if(r&&m==='GET')return ok(cleanupDetail(db,r[1]));
@@ -271,14 +277,17 @@ export async function createApp({demo=false,port=5178,dataDir=process.env.DM_DAT
         const b=await bodyOf(req,peopleLimit);account(b.account);await getSession(b.account);
         return ok(startCleanupUnfollow(db,queue,r[1],b));
       }
+      r=/^\/api\/cleanups\/([^/]+)\/uncollect$/.exec(p);
+      if(r&&m==='POST'){const b=await bodyOf(req,peopleLimit);account(b.account);return ok(startCleanupUncollect(db,queue,r[1],b));}
       if(p==='/api/jobs'&&m==='POST'){const b=await bodyOf(req,peopleLimit);
         if(req.bodySize>MB&&!['unfollow','follow'].includes(b.type))throw err(413,'请求体过大');
         account(b.account);valid(typeof b.type==='string'&&Array.isArray(b.targets??[])&&(b.targets??[]).every(idval)&&isObj(b.params??{}));
         if(b.type==='unfollow'&&b.params?.scan!=null){
           await getSession(b.account);
-          return ok(startCleanupUnfollow(db,queue,b.params.scan,{...b,protectMutual:b.params.protectMutual??true}));
+          return ok(startCleanupUnfollow(db,queue,b.params.scan,{...b,protectMutual:b.params.protectMutual??true,uncollect:b.params.uncollect}));
         }
         if(b.type==='follow'&&b.params?.scan!=null)return ok(startCleanupRefollow(db,queue,b));
+        valid(!b.params?.authors,'请从清理记录发起');
         return ok(queue.create(b));}
       if(p==='/api/jobs'&&m==='GET')return ok(queue.list({...q}).rows);
       r=/^\/api\/jobs\/([^/]+)(?:\/(pause|resume|cancel|retry|skip-cooldown))?$/.exec(p);

@@ -1,3 +1,4 @@
+import { uncollectAuthors } from './uncollect.js';
 // 导入只保存审核快照；只有用户显式确认后才创建操作任务。
 const final = ['done','failed','canceled'];
 const marks = ['hit','clear','protected','failed','todo'];
@@ -98,6 +99,7 @@ function readRecord(v){
 
 // 同秒完成时以任务的插入顺序为准。尚未执行（包括取消）的后续任务不覆盖已知结果。
 // 未 prepare 的取关任务只有 targets，没有 job_items；重新关注仅在成功时改变历史结果。
+// 另一台电脑的结果经再次导入存在 cleanup_outcomes，与本机操作一起按时间取最后一次。
 // 重新关注按取关任务（params.refollow）关联；原电脑取关、本机没有取关任务的按记录（params.scan）关联。
 const chain = `
 runs AS (
@@ -113,9 +115,12 @@ runs AS (
  UNION ALL SELECT r.scan,r.run,i.target_id,'refollowed',i.message,i.done_at,f.rowid,f.created_at
  FROM runs r JOIN jobs f ON f.account_id=r.account_id AND f.type='follow' AND json_extract(f.params,'$.refollow')=r.run
  JOIN job_items i ON i.job_id=f.id AND i.status='done'
+ UNION ALL SELECT s.id,o.run,o.sec_uid,o.outcome,o.message,o.done_at,0,o.done_at
+ FROM scans s JOIN cleanup_outcomes o ON o.cleanup_id=s.id
  UNION ALL SELECT s.id,
- (SELECT r.run FROM runs r JOIN job_items x ON x.job_id=r.run AND x.target_id=i.target_id AND x.status='done'
+ coalesce((SELECT r.run FROM runs r JOIN job_items x ON x.job_id=r.run AND x.target_id=i.target_id AND x.status='done'
   WHERE r.scan=s.id AND r.account_id=s.account_id ORDER BY x.done_at DESC,r.seq DESC LIMIT 1),
+  (SELECT o.run FROM cleanup_outcomes o WHERE o.cleanup_id=s.id AND o.sec_uid=i.target_id)),
  i.target_id,'refollowed',i.message,i.done_at,f.rowid,f.created_at
  FROM scans s JOIN jobs f ON f.account_id=s.account_id AND f.type='follow' AND json_extract(f.params,'$.scan')=s.id
  JOIN job_items i ON i.job_id=f.id AND i.status='done'
@@ -147,7 +152,7 @@ function localList(db,filter,arg){
   });
 }
 const missing=()=>error('清理记录不存在',404);
-const importedScans=`SELECT c.id,a.id AS account_id FROM cleanups c JOIN accounts a
+const importedScans=`SELECT c.id,a.id AS account_id FROM cleanups c LEFT JOIN accounts a
  ON a.sec_uid=json_extract(c.summary,'$.account.sec_uid')`;
 // cache：导出多条记录时每个账号只查一次。
 function publicWhitelist(db,account,cache){
@@ -178,6 +183,7 @@ function addLive(db,r,account,runs){
   const active=activeTargets(db,account);
   return {...r,local_runs:runs,active_targets:r.hits_list.flatMap(h=>active.has(h.sec_uid)?[h.sec_uid]:[])};
 }
+const foreignRuns=(db,id)=>db.raw.prepare('SELECT DISTINCT run FROM cleanup_outcomes WHERE cleanup_id=?').all(id).map(r=>r.run);
 export function listCleanups(db,account){
   const items=db.raw.prepare('SELECT summary FROM cleanups').all().map(r=>JSON.parse(r.summary));
   if(items.length){
@@ -212,7 +218,7 @@ export function cleanupDetail(db,id,cache){
       }
       r.unfollowed=r.hits_list.filter(h=>h.outcome==='done').length;
       r.failed=r.hits_list.filter(h=>h.outcome==='failed').length;
-      r.runs=[...new Set([...r.runs,...localRuns])];
+      r.runs=[...new Set([...r.runs,...foreignRuns(db,id),...localRuns])];
     }
     for(const h of r.hits_list){h.uid??=null;h.mutual??=null;}
     r.whitelist=effectiveWhitelist(db,r,owner,cache);
@@ -238,7 +244,7 @@ export function cleanupDetail(db,id,cache){
       unknown_list.push({sec_uid:key,nickname:u?.nickname??row.nickname??'',avatar:image(u?.avatar??row.avatar??''),message:safeMessage(row.message??'')});
     }
   }
-  return addLive(db,{...summary,whitelist:publicWhitelist(db,owner?.id,cache),runs,hits_list,unknown_list,dots},owner?.id,runs);
+  return addLive(db,{...summary,whitelist:publicWhitelist(db,owner?.id,cache),runs:[...new Set([...foreignRuns(db,id),...runs])],hits_list,unknown_list,dots},owner?.id,runs);
 }
 export function exportCleanups(db,account,ids){
   const visible=listCleanups(db,account);
@@ -254,36 +260,102 @@ export function exportCleanups(db,account,ids){
 // 调用方已开启事务。标记随本机账号保存，用户移出的保护项不会被同一份记录再加回。
 function mergeWhitelist(db,r,account){
   if(!account||!account.sec_uid||account.sec_uid!==r.account.sec_uid||mergedBefore(db,r.id,account.id))return 0;
+  const count=addWhitelist(db,r.whitelist??[],account.id);
+  db.raw.prepare('INSERT INTO cleanup_merges(id,account_id) VALUES(?,?)').run(r.id,account.id);
+  return count;
+}
+function addWhitelist(db,list,account){
   const insert=db.raw.prepare('INSERT OR IGNORE INTO whitelist(account_id,sec_uid) VALUES(?,?)');
   const sync=db.raw.prepare('UPDATE user_rel SET whitelisted=1 WHERE account_id=? AND sec_uid=?');
   let count=0;
-  for(const w of r.whitelist??[]){
-    if(insert.run(account.id,w.sec_uid).changes){count++;sync.run(account.id,w.sec_uid);}
+  for(const w of list){
+    if(insert.run(account,w.sec_uid).changes){count++;sync.run(account,w.sec_uid);}
     // 仅补充缺失的显示元数据，不写入导入的 uid，不创建任何关注关系。
     if(!db.users.get(w.sec_uid))db.users.put({sec_uid:w.sec_uid,nickname:w.nickname,avatar:w.avatar});
   }
-  db.raw.prepare('INSERT INTO cleanup_merges(id,account_id) VALUES(?,?)').run(r.id,account.id);
   return count;
+}
+const settled=['done','failed','skipped','refollowed'];
+// 逐人保留较晚的结果，与本机操作按时间比较。返回是否有变化。
+function mergeOutcomes(db,incoming,current){
+  const people=new Map(current.hits_list.map(h=>[h.sec_uid,h]));
+  const seen=new Map(db.raw.prepare('SELECT sec_uid,source_at FROM cleanup_outcomes WHERE cleanup_id=?').all(incoming.id).map(r=>[r.sec_uid,r.source_at]));
+  const put=db.raw.prepare('INSERT OR REPLACE INTO cleanup_outcomes(cleanup_id,sec_uid,outcome,run,message,done_at,source_at) VALUES(?,?,?,?,?,?,?)');
+  let changed=false;
+  for(const h of incoming.hits_list){
+    const known=people.get(h.sec_uid),source=h.done_at??incoming.created_at;
+    // 收到过的结果不再处理，否则时钟偏快的旧文件每次导入都会变新。
+    if(!known||!settled.includes(h.outcome)||source<=(seen.get(h.sec_uid)??-1))continue;
+    const time=Math.min(source,now());
+    if(settled.includes(known.outcome)&&time<=(known.done_at??current.created_at))continue;
+    put.run(incoming.id,h.sec_uid,h.outcome,h.run,h.message,time,source);changed=true;
+  }
+  return changed;
+}
+// 原电脑重试过没查成的人时，扫描结果更完整。条件、人员和已查清的结果都必须一致，只补上没查成的。
+function fuller(stored,incoming){
+  const at=r=>r.finished_at??0,same=r=>JSON.stringify([r.conditions,r.mode,r.params]);
+  if(at(incoming)<at(stored)||at(incoming)===at(stored)&&incoming.processed<=stored.processed)return false;
+  const marks=new Map(incoming.dots);
+  return same(stored)===same(incoming)&&marks.size===stored.dots.length&&stored.dots.every(([k,m])=>marks.has(k)&&(['failed','todo'].includes(m)||marks.get(k)===m));
+}
+// 同一次扫描再次导入：只补充，不覆盖、不丢弃已有内容。返回是否有变化。
+function mergeRecord(db,incoming,write){
+  const current=cleanupDetail(db,incoming.id);
+  if(current.account.sec_uid!==incoming.account.sec_uid)throw error('同一次扫描的来源账号不一致，未导入',409);
+  let changed=false;
+  if(current.imported){
+    let next=JSON.parse(db.raw.prepare('SELECT record FROM cleanups WHERE id=?').get(incoming.id).record);
+    if(fuller(next,incoming)){
+      const known=new Map(next.hits_list.map(h=>[h.sec_uid,h]));
+      next={...incoming,whitelist:next.whitelist,runs:[...new Set([...next.runs,...incoming.runs])],hits_list:incoming.hits_list.map(h=>known.get(h.sec_uid)??h)};
+      changed=true;
+    }
+    const had=new Set((next.whitelist??[]).map(w=>w.sec_uid)),added=incoming.whitelist.filter(w=>!had.has(w.sec_uid));
+    if(added.length){
+      if(had.size+added.length>10000)throw error('合并后的白名单超过 10,000 人，未导入');
+      next={...next,whitelist:[...(next.whitelist??[]),...added]};changed=true;
+      // 记录里原有的已经合并过，用户可能移出过；只补这次新出现的。
+      const owner=db.accounts.bySecUid(incoming.account.sec_uid);
+      if(owner&&mergedBefore(db,incoming.id,owner.id))addWhitelist(db,added,owner.id);
+    }
+    if(changed)write(readRecord(next));
+  }
+  return mergeOutcomes(db,incoming,current)||changed;
 }
 export function importCleanups(db,file){
   if(!file||file.app!=='douyin-manager'||file.kind!=='cleanups')throw error('不是清理记录文件');
   if(Number.isSafeInteger(file.version)&&file.version>1)throw error('文件版本较新，请更新程序后再导入');
   check(file.version===1);num(file.exported_at);arr(file.records,20000);
   const exists=db.raw.prepare("SELECT 1 FROM cleanups WHERE id=? UNION ALL SELECT 1 FROM jobs WHERE type='scan' AND id=? LIMIT 1");
-  const put=db.raw.prepare('INSERT INTO cleanups(id,record,summary,imported_at) VALUES(?,?,?,?)');
+  const put=db.raw.prepare('INSERT INTO cleanups(id,record,summary,imported_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record,summary=excluded.summary');
   return db.tx(()=>{
     const putHit=db.raw.prepare('INSERT INTO cleanup_hits(cleanup_id,sec_uid,outcome) VALUES(?,?,?)');
-    const ids=[];let skipped=0,whitelisted=0;
+    const clearHits=db.raw.prepare('DELETE FROM cleanup_hits WHERE cleanup_id=?');
+    const write=record=>{
+      const {runs,hits_list,unknown_list,dots,whitelist,...summary}=record;
+      put.run(record.id,JSON.stringify(record),JSON.stringify(summary),now());clearHits.run(record.id);
+      for(const h of hits_list)putHit.run(record.id,h.sec_uid,h.outcome);
+    };
+    const acted=db.raw.prepare("SELECT 1 FROM jobs WHERE type IN('unfollow','follow') AND json_extract(params,'$.scan')=? LIMIT 1");
+    const ids=[];let merged=0,skipped=0,whitelisted=0;
     for(const value of file.records){
       const record=readRecord(value);
-      if(exists.get(record.id,record.id)){skipped++;continue;}
-      const {runs,hits_list,unknown_list,dots,whitelist,...summary}=record;
-      put.run(record.id,JSON.stringify(record),JSON.stringify(summary),now());ids.push(record.id);
-      for(const h of hits_list)putHit.run(record.id,h.sec_uid,h.outcome);
+      if(exists.get(record.id,record.id)){if(mergeRecord(db,record,write))merged++;else skipped++;continue;}
+      // 时钟偏快的电脑导出的结果按收到时计；删除后重新导入时，本机操作可能比文件里的旧。
+      const at=now(),late=record.hits_list.some(h=>h.done_at>at),first=structuredClone(record);
+      for(const h of first.hits_list)if(h.done_at>at)h.done_at=at-1;
+      write(first);ids.push(record.id);
+      if(late||acted.get(record.id))mergeOutcomes(db,record,cleanupDetail(db,record.id));
       whitelisted+=mergeWhitelist(db,record,db.accounts.bySecUid(record.account.sec_uid));
     }
-    return {added:ids.length,skipped,ids,whitelisted};
+    return {added:ids.length,merged,skipped,ids,whitelisted};
   });
+}
+// 本机收藏里每个作者的作品数，用于取关前说明会取消多少收藏。
+export function collectedAuthors(db,account){
+  return {synced_at:db.syncedAt(account,'collect'),authors:db.raw.prepare(`SELECT i.author_sec_uid AS id,count(*) AS n FROM item_rel r JOIN items i ON i.aweme_id=r.aweme_id
+    WHERE r.account_id=? AND r.kind='collect' AND i.author_sec_uid!='' GROUP BY i.author_sec_uid`).all(account).map(r=>[r.id,r.n])};
 }
 const peopleList=v=>Array.isArray(v)&&v.length>0&&v.length<=20000&&v.every(k=>typeof k==='string')&&new Set(v).size===v.length;
 // 原电脑取关的人在本机没有取关任务，重新关注按记录关联。
@@ -297,8 +369,8 @@ export function startCleanupRefollow(db,queue,body){
   return queue.create({account,type:'follow',targets,params:{scan}});
 }
 export function startCleanupUnfollow(db,queue,id,body){
-  const {account,targets,protectMutual}=obj(body);
-  if(typeof account!=='string'||typeof protectMutual!=='boolean'||!peopleList(targets))throw error('取关名单或保护设置无效');
+  const {account,targets,protectMutual,uncollect}=obj(body);
+  if(typeof account!=='string'||typeof protectMutual!=='boolean'||uncollect!=null&&typeof uncollect!=='boolean'||!peopleList(targets))throw error('取关名单或保护设置无效');
   const local=db.jobs.get(id);
   if(local?.type==='scan'&&!final.includes(local.status))throw error('扫描尚未结束',409);
   const r=cleanupDetail(db,id),owner=db.accounts.get(account);
@@ -314,8 +386,22 @@ export function startCleanupUnfollow(db,queue,id,body){
       const {record}=db.raw.prepare('SELECT record FROM cleanups WHERE id=?').get(id);
       mergeWhitelist(db,JSON.parse(record),owner);
     }
-    return queue.create({account,type:'unfollow',targets,params:{protectMutual,scan:id}});
+    return queue.create({account,type:'unfollow',targets,params:{protectMutual,scan:id,...(uncollect?{uncollect}:{})}});
   });
+}
+// 随时为记录里已取关的人取消收藏他们的作品。
+export function startCleanupUncollect(db,queue,id,body){
+  const {account,targets}=obj(body);
+  if(typeof account!=='string'||!peopleList(targets))throw error('取消收藏名单无效');
+  const r=cleanupDetail(db,id),owner=db.accounts.get(account);
+  if(!owner?.sec_uid||owner.sec_uid!==r.account.sec_uid)throw error('账号与清理记录不一致',409);
+  const done=new Set(r.hits_list.filter(h=>h.outcome==='done').map(h=>h.sec_uid));
+  if(targets.some(k=>!done.has(k)))throw error('名单已变化，含记录外或当前不是已取关的人，请重新核对',409);
+  const white=new Set(r.whitelist.map(w=>w.sec_uid));
+  if(targets.some(k=>white.has(k)))throw error('名单里有白名单用户，请重新核对',409);
+  const job=uncollectAuthors.start(db,queue,{account,authors:targets,scan:id});
+  if(!job)throw error('收藏里没有这些人的作品',409);
+  return job;
 }
 export function deleteCleanup(db,id){
   if(db.raw.prepare("SELECT 1 FROM jobs WHERE id=? AND type='scan'").get(id))throw error('本机清理记录不能删除',409);

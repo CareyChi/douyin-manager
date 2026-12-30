@@ -7,8 +7,9 @@ import JobControls from './JobControls.vue';
 import JobItems from './JobItems.vue';
 import ProgressBar from './ProgressBar.vue';
 import SyncProgress from './SyncProgress.vue';
-import { JOB_LABELS, JOB_STATUS, formatDuration } from '../format.js';
-import { ACTIVE, formatTime, syncProgress } from './jobUtils.js';
+import { JOB_LABELS, formatDuration } from '../format.js';
+import { ACTIVE, formatTime, jobStatus, syncProgress, timeLeft } from './jobUtils.js';
+import { activeJobs } from '../stores.js';
 import { useJobResults } from './jobResults.js';
 
 const props = defineProps({
@@ -30,6 +31,7 @@ const progress = computed(() => syncProgress(props.job));
 const label = computed(() => JOB_LABELS[props.job.type] ?? props.job.type);
 const handled = computed(() => props.job.done + props.job.failed);
 const spent = computed(() => (props.job.finished_at ? formatDuration(props.job.finished_at - props.job.created_at) : ''));
+const left = computed(() => timeLeft(props.job, props.now));
 </script>
 
 <template>
@@ -38,14 +40,14 @@ const spent = computed(() => (props.job.finished_at ? formatDuration(props.job.f
     <button type="button" class="summary" :aria-expanded="open" @click="$emit('toggle')">
       <span class="what">
         <span class="label">{{ label }}</span>
-        <span class="status swipe" :class="{ 'is-on': job.status === 'running' }">{{ JOB_STATUS[job.status] }}</span>
+        <span class="status swipe" :class="{ 'is-on': job.status === 'running' }">{{ jobStatus(job, activeJobs) }}</span>
       </span>
       <span class="numbers">
         <template v-if="job.total"><AnimatedNumber :value="handled" /> / {{ job.total }}</template>
         <span v-if="job.failed" class="bad">失败 {{ job.failed }}</span>
       </span>
       <span class="when aux">
-        <template v-if="accountName">{{ accountName }} · </template>{{ formatTime(job.created_at) }}<template v-if="spent"> · 用时 {{ spent }}</template>
+        <template v-if="accountName">{{ accountName }} · </template>{{ formatTime(job.created_at) }}<template v-if="spent"> · 用时 {{ spent }}</template><template v-if="left"> · 剩余约 {{ formatDuration(left) }}</template>
       </span>
       <ChevronDown :size="18" class="arrow" aria-hidden="true" />
     </button>

@@ -60,9 +60,11 @@ export const api = {
   cleanup: (id) => get(`/api/cleanups/${seg(id)}`),
   importCleanups: (body) => post('/api/cleanups/import', body),
   unfollowCleanup: (id, body) => post(`/api/cleanups/${seg(id)}/unfollow`, body),
+  collectedAuthors: (account) => get('/api/cleanups/collected', { account }),
+  uncollectCleanup: (id, body) => post(`/api/cleanups/${seg(id)}/uncollect`, body),
   deleteCleanup: (id) => request('DELETE', `/api/cleanups/${seg(id)}`),
-  async exportCleanups(account, id) {
-    const res = await send('GET', '/api/cleanups/export', { query: { account, ids: id } });
+  async exportCleanups(account, ids) {
+    const res = await send('GET', '/api/cleanups/export', { query: { account, ids } });
     if (!res.ok) throw await fail(res);
     const name = res.headers.get('Content-Disposition')?.match(/cleanups-\d{8}\.json/i)?.[0] ?? 'cleanups.json';
     return { blob: await res.blob(), name };

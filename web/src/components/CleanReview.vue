@@ -166,7 +166,7 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
         <UiButton v-if="!history" size="sm" @click="emit('retry')">重新检查</UiButton>
       </div>
       <div v-else-if="history" class="bar">
-        <span class="aux" aria-live="polite">当前 {{ formatNumber(shown.length) }} 人<template v-if="auditing"> · 可取关 {{ formatNumber(selectable.length) }} 人</template><template v-else-if="canFollow"> · 可重新关注 {{ formatNumber(selectable.length) }} 人</template></span>
+        <span class="aux" aria-live="polite">当前 {{ formatNumber(shown.length) }} 人<template v-if="auditing"> · 可取关 {{ formatNumber(selectable.length) }} 人</template><template v-else-if="canFollow"> · 已取关可勾选 {{ formatNumber(selectable.length) }} 人</template></span>
         <span v-if="selectable.length" class="buttons">
           <UiButton variant="ghost" size="sm" :disabled="checked === selectable.length" @click="selection.set(selectable)">{{ auditing ? '全选当前筛选' : '全选当前结果' }}</UiButton>
           <UiButton variant="ghost" size="sm" :disabled="!checked" @click="selection.set(selectable,false)">全不选</UiButton>

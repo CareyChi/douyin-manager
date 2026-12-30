@@ -25,12 +25,16 @@ const props = defineProps({
   /** 关注正在同步时：{read, total}，可以等同步完自动扫描，也可以先扫描已读到的人 */
   reading: Object,
   busy: Boolean,
+  /** 已有扫描在进行，新的会排队 */
+  queued: Boolean,
   previewPending: Boolean,
   previewError: String,
 });
 const emit = defineEmits(['start', 'words', 'reset-words']);
 /** 扫描完不审核，直接取关 */
 const direct = defineModel('direct', { type: Boolean });
+/** 取关后取消收藏这些人的作品 */
+const uncollect = defineModel('uncollect', { type: Boolean });
 
 /** 句子由文字与参数拼成 */
 const ROWS = [
@@ -188,6 +192,9 @@ const partial = computed(() => props.draft.conditions.some(atLeast));
       <div class="line">
         <UiSwitch v-model="direct">扫描完直接取关<span class="aux">（不审核）</span></UiSwitch>
       </div>
+      <div class="line">
+        <UiSwitch v-model="uncollect">取关后取消收藏他们的作品</UiSwitch>
+      </div>
       <div class="line muted">
         <span>白名单里的人始终保留</span>
         <span class="count">{{ formatNumber(whitelistCount) }}</span>
@@ -208,7 +215,7 @@ const partial = computed(() => props.draft.conditions.some(atLeast));
       </p>
       <div class="go">
         <UiButton v-if="reading" variant="solid" :icon="Clock" :loading="busy" :disabled="Boolean(problem)" @click="emit('start', true)">同步完自动扫描</UiButton>
-        <UiButton :variant="reading ? 'soft' : 'solid'" :icon="ScanSearch" :loading="busy" :disabled="Boolean(problem) || reading?.read === 0" @click="emit('start', false)">{{ reading ? '先扫描已读到的' : '开始扫描' }}</UiButton>
+        <UiButton :variant="reading ? 'soft' : 'solid'" :icon="ScanSearch" :loading="busy" :disabled="Boolean(problem) || reading?.read === 0" @click="emit('start', false)">{{ queued ? '加入排队' : reading ? '先扫描已读到的' : '开始扫描' }}</UiButton>
       </div>
     </footer>
   </div>

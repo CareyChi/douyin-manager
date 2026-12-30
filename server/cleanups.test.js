@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openDb} from './db.js';
-import {listCleanups,cleanupDetail,exportCleanups,importCleanups,deleteCleanup,startCleanupUnfollow,startCleanupRefollow} from './cleanups.js';
+import {listCleanups,cleanupDetail,exportCleanups,importCleanups,deleteCleanup,startCleanupUnfollow,startCleanupUncollect,collectedAuthors,startCleanupRefollow} from './cleanups.js';
 
 import {createQueue} from './jobs.js';
 import {registerClean} from './clean.js';
+import {registerSync} from './sync.js';
 import {registerWrites} from './douyin.js';
 import {createDemoWorld,demoSession} from './demo.js';
 import {setTimeout as sleep} from 'node:timers/promises';
@@ -56,10 +57,10 @@ test('跨库回看、可见性、重复与过滤；导入不产生任何任务�
   const file=exportCleanups(db,account);
   assert.equal(file.records.length,1);assert.ok(!JSON.stringify(file).includes(account));assert.ok(!JSON.stringify(file).includes('never-export'));
   assert.throws(()=>exportCleanups(db,account,'scan-b'),e=>e.status===404);
-  assert.deepEqual(importCleanups(b,file),{added:1,skipped:0,ids:[scan],whitelisted:0});
+  assert.deepEqual(importCleanups(b,file),{added:1,merged:0,skipped:0,ids:[scan],whitelisted:0});
   assert.deepEqual(cleanupDetail(b,scan),{...file.records[0],imported:true,local_runs:[],active_targets:[]});assert.equal(listCleanups(b)[0].hits,9);
   assert.deepEqual(listCleanups(b),listCleanups(b,'not-a-local-account'));
-  assert.deepEqual(importCleanups(b,file),{added:0,skipped:1,ids:[],whitelisted:0});assert.deepEqual(importCleanups(db,file),{added:0,skipped:1,ids:[],whitelisted:0});
+  assert.deepEqual(importCleanups(b,file),{added:0,merged:0,skipped:1,ids:[],whitelisted:0});assert.deepEqual(importCleanups(db,file),{added:0,merged:0,skipped:1,ids:[],whitelisted:0});
   for(const table of ['accounts','user_rel','users','jobs','job_items'])assert.equal(b.raw.prepare('SELECT count(*) AS n FROM '+table).get().n,0);
   deleteCleanup(b,scan);assert.deepEqual(listCleanups(b),[]);assert.throws(()=>deleteCleanup(b,scan),e=>e.status===404);
 });
@@ -226,4 +227,119 @@ test('导出过滤带登录凭据字段名的错误消息和图片地址',t=>{
   for(const [i,name] of names.entries())db.raw.prepare("UPDATE job_items SET message=? WHERE job_id='take1' AND target_id=?").run('失败 '+name+'=SAMPLE',['f','s','p','r','t','z'][i]);
   db.users.put({sec_uid:'w',nickname:'保护',avatar:'https://img.example/p?sid_tt=SAMPLE'});db.whitelist.set(account,'w',true);
   assert.ok(!JSON.stringify(exportCleanups(db,account)).includes('SAMPLE'));
+});
+test('再次导入同一次扫描：逐人保留较晚的结果，重复导入不变，可带回原电脑，本机之后的操作仍以时间为准',t=>{
+  const {db,job,item}=fixture(t),b=openDb(':memory:');t.after(()=>b.close());
+  const file=exportCleanups(db,account,scan);importCleanups(b,file);
+  const of=(d,k)=>cleanupDetail(d,scan).hits_list.find(h=>h.sec_uid===k);
+  b.accounts.put({id:'b',mode:'profile',sec_uid:'public-A',nickname:'同一账号'});
+  const add=(id,at,target,status)=>{b.jobs.put({id,account_id:'b',type:'unfollow',params:{scan},created_at:at,status:'done',targets:[target],finished_at:at,prepared:1});b.job_items.put({job_id:id,target_id:target,status,done_at:at});};
+  add('b1',20,'k','done');
+  const back=exportCleanups(b,'b',scan);
+  assert.equal(of(db,'k').outcome,'kept');
+  const result=importCleanups(db,back);
+  assert.deepEqual(result,{added:0,merged:1,skipped:0,ids:[],whitelisted:0});
+  assert.deepEqual([of(db,'k').outcome,of(db,'k').run,of(db,'d').outcome,of(db,'r').outcome],['done','b1','done','refollowed']);
+  const d=cleanupDetail(db,scan);assert(d.runs.includes('b1'));assert(!d.local_runs.includes('b1'));
+  assert.equal(listCleanups(db,account).find(r=>r.id===scan).unfollowed,d.hits_list.filter(h=>h.outcome==='done').length);
+  assert.equal(importCleanups(db,back).skipped,1);
+  // 较旧的文件不能把结果改回去
+  assert.equal(importCleanups(db,file).skipped,1);assert.equal(of(db,'k').outcome,'done');
+  // 本机按记录重新关注，晚于文件里的结果
+  job('re','follow',{scan},30);item('re','k','done',null,31);
+  assert.deepEqual([of(db,'k').outcome,of(db,'k').run],['refollowed','b1']);
+  const again=exportCleanups(db,account,scan);assert.equal(importCleanups(b,again).merged,1);assert.equal(of(b,'k').outcome,'refollowed');
+  assert.equal(listCleanups(b,'b')[0].unfollowed,cleanupDetail(b,scan).hits_list.filter(h=>h.outcome==='done').length);
+  // 没有登录来源账号的电脑同样能合并
+  const c=openDb(':memory:');t.after(()=>c.close());importCleanups(c,file);
+  assert.equal(importCleanups(c,back).merged,1);assert.equal(of(c,'k').outcome,'done');assert.equal(listCleanups(c)[0].unfollowed,cleanupDetail(c,scan).unfollowed);
+  // 来源不同则整份拒绝；时钟偏快的文件不能压住以后的操作
+  const other=structuredClone(back);other.records[0].account.sec_uid='public-X';assert.throws(()=>importCleanups(c,other),e=>e.status===409);
+  const ahead=structuredClone(back);ahead.records[0].hits_list.find(h=>h.sec_uid==='x').outcome='done';
+  Object.assign(ahead.records[0].hits_list.find(h=>h.sec_uid==='x'),{run:'b1',done_at:9e9});importCleanups(c,ahead);
+  assert(of(c,'x').done_at<=Math.floor(Date.now()/1000));
+  deleteCleanup(c,scan);assert.equal(c.raw.prepare('SELECT count(*) n FROM cleanup_outcomes').get().n,0);
+  db.accounts.remove?.(account)??db.raw.prepare('DELETE FROM accounts WHERE id=?').run(account);
+  assert.equal(db.raw.prepare('SELECT count(*) n FROM cleanup_outcomes').get().n,0);
+});
+test('连带取消收藏在重试后只补新取关的人，之前的人重新收藏的不动',async t=>{
+  const db=openDb(':memory:');t.after(()=>db.close());const made=[],queue={create:j=>made.push(j)};
+  db.accounts.put({id:'a',mode:'profile',sec_uid:'me'});db.markSynced('a','collect',Math.floor(Date.now()/1000));
+  for(const k of ['x','y']){db.users.put({sec_uid:k,nickname:k});db.items.put({aweme_id:'i'+k,type:0,author_sec_uid:k});db.item_rel.put({account_id:'a',kind:'collect',aweme_id:'i'+k});}
+  db.jobs.put({id:'u',account_id:'a',type:'unfollow',params:{uncollect:true,scan:'s'},created_at:1,status:'failed'});
+  db.job_items.put({job_id:'u',target_id:'x',status:'done'});db.job_items.put({job_id:'u',target_id:'y',status:'failed'});
+  const {uncollectAuthors}=await import('./uncollect.js'),run=()=>uncollectAuthors.afterUnfollow(queue,{db,account:'a',jobId:'u',params:{uncollect:true,scan:'s'}});
+  run();assert.deepEqual(made[0].targets,['x']);
+  db.jobs.put({id:'c',account_id:'a',type:'uncollect',params:made[0].params,targets:made[0].targets,created_at:2,status:'canceled'});
+  run();assert.equal(made.length,1);
+  db.job_items.put({job_id:'u',target_id:'y',status:'done'});run();assert.deepEqual(made[1].targets,['y']);
+});
+test('导入的时间边界：偏快的旧文件重复导入不会变新；删除后重导时较旧的本机操作不覆盖文件；后加的白名单生效',t=>{
+  const {db}=fixture(t),b=openDb(':memory:');t.after(()=>b.close());b.accounts.put({id:'b',mode:'profile',sec_uid:'public-A'});
+  const file=exportCleanups(db,account,scan),of=k=>cleanupDetail(b,scan).hits_list.find(h=>h.sec_uid===k),now=Math.floor(Date.now()/1000);
+  const local=(id,type,at,params)=>{b.jobs.put({id,account_id:'b',type,params,created_at:at,status:'done',targets:['k'],finished_at:at,prepared:1});b.job_items.put({job_id:id,target_id:'k',status:'done',done_at:at});};
+  const ahead=structuredClone(file),h=ahead.records[0].hits_list.find(x=>x.sec_uid==='k');Object.assign(h,{outcome:'done',run:'pc',done_at:now+5000});ahead.records[0].runs.push('pc');
+  importCleanups(b,ahead);assert.equal(of('k').outcome,'done');assert(of('k').done_at<=now+2);
+  local('re','follow',now+3,{scan});assert.equal(of('k').outcome,'refollowed');
+  assert.equal(importCleanups(b,ahead).skipped,1);assert.equal(of('k').outcome,'refollowed');
+  b.raw.prepare("DELETE FROM jobs WHERE id='re'").run();deleteCleanup(b,scan);
+  local('old','unfollow',11,{scan});const newer=structuredClone(file),k=newer.records[0].hits_list.find(x=>x.sec_uid==='k');
+  Object.assign(k,{outcome:'refollowed',run:'pc',done_at:20});newer.records[0].runs.push('pc');
+  importCleanups(b,newer);assert.equal(of('k').outcome,'refollowed');
+  assert.equal(listCleanups(b,'b')[0].unfollowed,cleanupDetail(b,scan).unfollowed);
+  // 已合并过白名单，之后的文件新增一人：加入；移出过的不加回
+  const white=structuredClone(newer);white.records[0].whitelist=[{sec_uid:'w1',nickname:'',avatar:''}];importCleanups(b,white);assert(b.whitelist.has('b','w1'));
+  b.whitelist.set('b','w1',false);white.records[0].whitelist.push({sec_uid:'w2',nickname:'',avatar:''});
+  assert.equal(importCleanups(b,white).merged,1);assert.deepEqual([b.whitelist.has('b','w1'),b.whitelist.has('b','w2')],[false,true]);
+  // 改了保护设置或人员的文件不替换原扫描
+  const bad=structuredClone(newer);bad.records[0].finished_at=now;bad.records[0].params.protectMutual=!bad.records[0].params.protectMutual;importCleanups(b,bad);
+  assert.equal(cleanupDetail(b,scan).params.protectMutual,file.records[0].params.protectMutual);
+});
+test('再次导入更完整的扫描：补上没查成的人，已有结果与白名单不丢',t=>{
+  const {db}=fixture(t),b=openDb(':memory:');t.after(()=>b.close());
+  const file=exportCleanups(db,account,scan);importCleanups(b,file);
+  const more=structuredClone(file),r=more.records[0],u=r.unknown_list.pop();
+  r.finished_at=99;r.dots.find(d=>d[0]===u.sec_uid)[1]='hit';r.whitelist=[{sec_uid:'keep',nickname:'',avatar:''}];
+  r.hits_list.push({...r.hits_list.find(h=>h.outcome==='kept'),sec_uid:u.sec_uid});r.hits_list.find(h=>h.sec_uid==='d').outcome='failed';
+  assert.equal(importCleanups(b,more).merged,1);
+  const d=cleanupDetail(b,scan);
+  assert.deepEqual([d.hits,d.unknown,d.hits_list.find(h=>h.sec_uid==='d').outcome,d.whitelist.length],[file.records[0].hits+1,0,'done',1]);
+  // 缺少已有命中者的文件不替换原扫描
+  const less=structuredClone(more);less.records[0].finished_at=100;const gone=less.records[0].hits_list.pop();less.records[0].dots=less.records[0].dots.filter(x=>x[0]!==gone.sec_uid);
+  assert.equal(importCleanups(b,less).merged,0);assert.equal(cleanupDetail(b,scan).hits,d.hits);
+});
+test('取消收藏：取关后自动执行，也可随时从记录执行；没同步过收藏先同步，只处理真正取关且未重新关注的人',async t=>{
+  const db=openDb(':memory:'),w=createDemoWorld('three'),s=demoSession({world:w}),a='acc';
+  const q=createQueue({db,demo:true,getSession:async()=>s});registerClean(q);registerWrites(q);registerSync(q);
+  t.after(async()=>{await q.close();await s.close();db.close();});
+  db.accounts.put({id:a,mode:'profile',sec_uid:w.self.sec_uid,uid:w.self.uid,nickname:'演示'});
+  const authorOf=k=>w.items.get(k).author.sec_uid,following=[...w.following];
+  const [one,two,three]=following;const keys=[...w.collect];
+  keys.forEach((k,i)=>{w.items.set(k,{...w.items.get(k),author:{sec_uid:[one,two,three,'nobody'][i%4],nickname:'作者'}});});
+  const count=k=>[...w.collect].filter(x=>authorOf(x)===k).length,before=w.collect.size;
+  const idle=async()=>{for(let i=0;i<2000;i++){if(!q.list({limit:99}).rows.some(j=>['queued','running'].includes(j.status)))return;await sleep(5);}assert.fail('超时');};
+  for(const k of [one,two,three]){db.users.put({sec_uid:k,uid:w.people.get(k).uid,nickname:k});db.user_rel.put({account_id:a,kind:'following',sec_uid:k,mutual:false});}
+  db.markSynced(a,'following',Math.floor(Date.now()/1000));db.whitelist.set(a,three,true);
+  db.jobs.put({id:'s1',account_id:a,type:'scan',params:{conditions:['private']},created_at:1,status:'done',finished_at:2,prepared:1});
+  for(const k of [one,two,three])db.job_items.put({job_id:'s1',target_id:k,status:'done',done_at:2,snapshot:{status:'hit',user:{sec_uid:k,nickname:k},reasons:[],evidence:[]}});
+  assert.throws(()=>startCleanupUncollect(db,q,'s1',{account:a,targets:[one]}),e=>e.status===409);
+  startCleanupUnfollow(db,q,'s1',{account:a,targets:[one],protectMutual:false,uncollect:true});await idle();
+  assert(!w.following.has(one));assert.equal(count(one),0);assert(count(two)>0);assert.equal(w.collect.size,before-Math.ceil(before/4));
+  assert.deepEqual(q.list({limit:99}).rows.filter(j=>j.type==='sync').length,1);
+  // 不勾选时不动收藏；之后从记录里执行
+  startCleanupUnfollow(db,q,'s1',{account:a,targets:[two],protectMutual:false});await idle();assert(count(two)>0);
+  assert.throws(()=>startCleanupUncollect(db,q,'s1',{account:a,targets:[one]}),/没有这些人的作品/);
+  assert.throws(()=>startCleanupUncollect(db,q,'s1',{account:a,targets:[two,three]}),e=>e.status===409);
+  assert.equal(new Map(collectedAuthors(db,a).authors).get(two),count(two));
+  assert.equal(q.list({limit:99}).rows.find(j=>j.type==='uncollect').params.run!=null,true);
+  // 已加白名单的不接受；在手机上重新关注、本机还不知道的，执行时向抖音核对后跳过
+  db.whitelist.set(a,two,true);assert.throws(()=>startCleanupUncollect(db,q,'s1',{account:a,targets:[two]}),/白名单/);db.whitelist.set(a,two,false);
+  const kept=count(two);w.following.add(two);startCleanupUncollect(db,q,'s1',{account:a,targets:[two]});await idle();
+  assert.equal(count(two),kept);assert(q.get(q.list({limit:1}).rows[0].id).items.every(i=>i.status==='skipped'));w.following.delete(two);
+  // 收藏过期前建的任务，暂停很久后继续也能开始
+  const n=count(three),late=startCleanupUncollect(db,q,'s1',{account:a,targets:[one,two]});q.pause(late.id);
+  db.raw.prepare('UPDATE jobs SET created_at=created_at-90000 WHERE id=?').run(late.id);db.raw.prepare("UPDATE list_syncs SET synced_at=synced_at-90100 WHERE kind='collect'").run();
+  q.resume(late.id);await idle();
+  assert.equal(count(two),0);assert.equal(count(three),n);
+  assert(q.list({limit:99}).rows.every(j=>j.status==='done'),JSON.stringify(q.list({limit:99}).rows));
 });

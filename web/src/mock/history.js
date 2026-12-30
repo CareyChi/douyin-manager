@@ -286,13 +286,13 @@ export function mockHistory({ accounts, jobs, seeds, conditions, HttpError, crea
         ids.push(r.id);
         whitelisted += mergeWhitelist(r, ownerOf(r));
       }
-      return { added: ids.length, skipped: all.length - ids.length, ids, whitelisted };
+      return { added: ids.length, merged: 0, skipped: all.length - ids.length, ids, whitelisted };
     }
     const action = new RegExp('^/api/cleanups/([^/]+)/unfollow$').exec(path);
     if (method === 'POST' && action) {
       const key = decodeURIComponent(action[1]);
       const scan = jobsAll().find(j => j.type === 'scan' && j.id === key);
-      const { account, targets, protectMutual } = object(body);
+      const { account, targets, protectMutual, uncollect } = object(body);
       if (typeof account !== 'string' || !Array.isArray(targets) || !targets.length || targets.length > 20000 ||
           typeof protectMutual !== 'boolean' || targets.some(k => typeof k !== 'string') || new Set(targets).size !== targets.length)
         bad('取关名单或保护设置无效');
@@ -303,8 +303,10 @@ export function mockHistory({ accounts, jobs, seeds, conditions, HttpError, crea
       if (targets.some(k => !hits.has(k) || hits.get(k).outcome === 'done' || r.active_targets.includes(k) || white.has(k)))
         throw new HttpError(409, '名单已变化，含未命中、已取关、白名单或未结束任务中的人，请重新审核');
       if (r.imported) mergeWhitelist(imports.get(key), owner);
-      return createJob({ account, type: 'unfollow', targets, params: { protectMutual, scan: key } });
+      return createJob({ account, type: 'unfollow', targets, params: { protectMutual, scan: key, ...(uncollect ? { uncollect } : {}) } });
     }
+    const undo = new RegExp('^/api/cleanups/([^/]+)/uncollect$').exec(path);
+    if (method === 'POST' && undo) return createJob({ account: body.account, type: 'uncollect', targets: body.targets, params: { authors: true, scan: decodeURIComponent(undo[1]) } });
     const key = decodeURIComponent(path.slice('/api/cleanups/'.length));
     const scan = jobsAll().find((j) => j.type === 'scan' && j.id === key);
     if (method === 'DELETE' && scan) throw new HttpError(409, '本机清理记录不能删除');

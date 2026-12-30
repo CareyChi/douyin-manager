@@ -1,5 +1,7 @@
 // 清理关注页与用户详情共用的状态与纯逻辑。
 import { reactive } from 'vue';
+import { api } from '../api.js';
+import { formatNumber } from '../format.js';
 import { startJob } from '../stores.js';
 
 const DAY = 86400;
@@ -18,6 +20,16 @@ export const CONDITIONS = {
   lowFollowers: { reason: '粉丝数低于阈值', short: '粉丝少' },
   keyword: { reason: '命中自定义关键词', short: '关键词' },
 };
+
+/** 取关前说明会连带取消多少收藏。count 为 0 且 synced 时没有可取消的 */
+export async function collectedOf(account, ids) {
+  const { synced_at, authors } = await api.collectedAuthors(account);
+  const chosen = new Set(ids);
+  const count = authors.reduce((n, [id, c]) => n + (chosen.has(id) ? c : 0), 0);
+  const synced = Date.now() / 1000 - (synced_at ?? 0) < DAY;
+  const text = synced ? (count ? `取消他们的 ${formatNumber(count)} 条作品` : '没有他们的作品') : `先同步收藏，再取消他们的作品${count ? `（已知 ${formatNumber(count)} 条）` : ''}`;
+  return { count, synced, text };
+}
 
 const ORDER = Object.keys(CONDITIONS);
 export const conditionColor = (key) => `var(--c-${key})`;
