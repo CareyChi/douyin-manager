@@ -16,7 +16,7 @@ import { api } from '../api.js';
 import { account, accounts, dataGrowth, isSyncing, jobAction, jobList, jobs, loadAccounts } from '../stores.js';
 import { syncProgress } from '../components/jobUtils.js';
 import { pickSync } from '../components/syncPicker.js';
-import { formatAgo, formatDuration, formatNumber, JOB_LABELS, JOB_STATUS } from '../format.js';
+import { formatAgo, formatDuration, formatNumber, jobLabel, JOB_STATUS } from '../format.js';
 
 const HEALTH = [
   { key: 'normal', label: '正常', tone: 'solid' },
@@ -200,7 +200,7 @@ const folders = computed(() => data.value?.folders ?? []);
           <ul v-if="recent.length" class="jobs">
             <li v-for="j in recent" :key="j.id">
               <RouterLink to="/jobs">
-                <strong>{{ JOB_LABELS[j.type] ?? j.type }}</strong>
+                <strong>{{ jobLabel(j) }}</strong>
                 <span class="status swipe" :class="{ 'is-on': j.status === 'running', failed: j.status === 'failed' }">{{ JOB_STATUS[j.status] }}</span>
                 <span class="muted">{{ j.done }} / {{ j.total }}</span>
                 <span class="aux when">{{ formatAgo(j.created_at) }}</span>

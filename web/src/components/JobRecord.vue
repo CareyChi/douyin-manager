@@ -7,7 +7,7 @@ import JobControls from './JobControls.vue';
 import JobItems from './JobItems.vue';
 import ProgressBar from './ProgressBar.vue';
 import SyncProgress from './SyncProgress.vue';
-import { JOB_LABELS, formatDuration } from '../format.js';
+import { jobLabel, formatDuration } from '../format.js';
 import { ACTIVE, formatTime, jobStatus, syncProgress, timeLeft } from './jobUtils.js';
 import { activeJobs } from '../stores.js';
 import { useJobResults } from './jobResults.js';
@@ -28,7 +28,7 @@ const { items, error, reload } = useJobResults(
 
 const active = computed(() => ACTIVE.includes(props.job.status));
 const progress = computed(() => syncProgress(props.job));
-const label = computed(() => JOB_LABELS[props.job.type] ?? props.job.type);
+const label = computed(() => jobLabel(props.job));
 const handled = computed(() => props.job.done + props.job.failed);
 const spent = computed(() => (props.job.finished_at ? formatDuration(props.job.finished_at - props.job.created_at) : ''));
 const left = computed(() => timeLeft(props.job, props.now));

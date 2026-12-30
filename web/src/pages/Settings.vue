@@ -17,7 +17,7 @@ import { wordListError } from '../components/cleanState.js';
 import { formatTime, isCooling } from '../components/jobUtils.js';
 import { useNow } from '../components/jobResults.js';
 import { api } from '../api.js';
-import { JOB_LABELS } from '../format.js';
+import { jobLabel } from '../format.js';
 import { account, accounts, attempt, isWhitelisted, jobAction, jobList, loadAccounts, loadJobs, openUser, setTheme, setWhitelisted, switchAccount, theme } from '../stores.js';
 
 const THEMES = [
@@ -319,7 +319,7 @@ const setPath = (event) => {
             <ul v-else class="cooling">
               <li v-for="j in cooling" :key="j.id">
                 <span>
-                  <strong>{{ JOB_LABELS[j.type] ?? j.type }}</strong>
+                  <strong>{{ jobLabel(j) }}</strong>
                   <span class="aux"><template v-if="accounts.list.length > 1">{{ accountName(accounts.list.find((a) => a.id === j.account_id)) }} · </template>冷却到 {{ formatTime(j.cooldown_until) }}</span>
                 </span>
                 <UiButton size="sm" :loading="skipping === j.id" @click="skipCooldown(j)">取消冷却</UiButton>

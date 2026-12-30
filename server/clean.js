@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import { getUser, listWorks } from './douyin.js';
-import { flatter, judge, wordFinder } from './stance.js';
+import { flatter, judge, temper, wordFinder } from './stance.js';
 import { syncing } from './uncollect.js';
 import { checkReadOwner, statusEvidence, statusFields, syncFollowing } from './sync.js';
 
 const DAY = 86400;
 const labels = {
-  bio: '性别对立言论', flattery: '迎合女性言论', zero: '没有发布过作品', inactive: '长期未更新', muted: '疑似被禁言',
+  bio: '性别对立言论', flattery: '迎合女性言论', temper: '简介臭脾气', zero: '没有发布过作品', inactive: '长期未更新', muted: '疑似被禁言',
   canceled: '账号已注销', banned: '账号被封禁', notFollowingBack: '没有回关我', private: '私密账号',
   business: '企业或营销号', lowFollowers: '粉丝数低于阈值', keyword: '命中自定义关键词',
 };
@@ -80,6 +80,7 @@ function evaluate(u, rules, now, bio) {
         if(found.hit&&!(bio!==undefined?bio:stanceOf(u,rules).hit)) hit={quotes:cite(u,found.quotes)};
         break;
       }
+      case 'temper': {const {hit:is,matched}=temper(u.signature); if(is)hit={quotes:[{source:'signature',text:u.signature,matched}]}; break;}
       case 'zero': if(u.aweme_count===0)hit={aweme_count:0}; break;
       case 'inactive':
         if (!timestamp(now)) throw Error('筛选未指定判断时间');
@@ -349,7 +350,7 @@ export function registerClean(queue) {
       compiled.set(ctx,{...compile(text?JSON.parse(text):ctx.params,ctx.db.settings.get('keywords')??[]),text,since:job?.created_at});
     return compiled.get(ctx);
   }
-  queue.register('scan', {kind:'read', editable:['autoUnfollow','uncollect'],rules:RULES,retryLive:true,
+  queue.register('scan', {kind:'read', editable:['autoUnfollow','uncollect','alts'],rules:RULES,retryLive:true,
     changed:reevaluate,
     // afterSync：等关注完整同步一次再开始；同步暂停、失败或取消时继续等。
     ready(db,{account_id,params,created_at}){
@@ -357,7 +358,7 @@ export function registerClean(queue) {
       const at=db.syncedAt(account_id,'following');
       return at>=created_at || !syncingFollowing(db,account_id) && fresh(at,Math.floor(Date.now()/1000));
     },
-    // autoUnfollow：不经审核，扫描完直接为命中的人建取关任务。重试后再次结束时只补新命中的。
+    // autoUnfollow：不经审核，扫描完直接为命中的人建取关任务，默认连同小号（alts）。重试后再次结束时只补新命中的。
     finish(ctx){
       const {db,account,jobId}=ctx;
       // 扫描途中可以改，以结束时的为准。
@@ -367,10 +368,10 @@ export function registerClean(queue) {
       const taken=new Set(db.raw.prepare("SELECT t.value AS id FROM jobs j,json_each(j.targets) t WHERE j.account_id=? AND j.type='unfollow' AND json_extract(j.params,'$.scan')=?").all(account,jobId).map(r=>r.id));
       const targets=db.raw.prepare("SELECT target_id AS id FROM job_items WHERE job_id=? AND status='done' AND json_extract(snapshot,'$.status')='hit' ORDER BY rowid").all(jobId).map(r=>r.id)
         .filter(id=>!taken.has(id) && db.user_rel.get(account,'following',id) && !protectionReason(db,account,id,{protectMutual}));
-      if(targets.length) queue.create({account,type:'unfollow',targets,params:{protectMutual,scan:jobId,...(latest.uncollect?{uncollect:true}:{})}});
+      if(targets.length) queue.create({account,type:'unfollow',targets,params:{protectMutual,scan:jobId,alts:latest.alts!==false,...(latest.uncollect?{uncollect:true}:{})}});
     },
     freezeParams(params,db){
-      for(const k of ['afterSync','autoUnfollow','uncollect']) if(params[k]!=null && typeof params[k]!=='boolean') throw Error('清理条件参数无效');
+      for(const k of ['afterSync','autoUnfollow','uncollect','alts']) if(params[k]!=null && typeof params[k]!=='boolean') throw Error('清理条件参数无效');
       const keywords=params.keywords??db.settings.get('keywords')??[];
       return {...params,keywords:structuredClone(keywords)};
     },

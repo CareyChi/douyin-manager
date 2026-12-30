@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { openDb } from './db.js';
 import { createQueue } from './jobs.js';
 import { registerSync } from './sync.js';
+import { altsOf } from './alts.js';
 import { listCleanups, cleanupDetail, exportCleanups, importCleanups, collectedAuthors, deleteCleanup, startCleanupUnfollow, startCleanupUncollect, startCleanupRefollow } from './cleanups.js';
 import { recheckOldStance, recheckOldWorks, reviseScan, registerClean } from './clean.js';
 import { registerWrites } from './douyin.js';
@@ -268,6 +269,7 @@ export async function createApp({demo=false,port=5178,dataDir=process.env.DM_DAT
         res.setHeader('Content-Disposition','attachment; filename="cleanups-'+date+'.json"');
         return send(res,200,file);
       }
+      if(p==='/api/cleanups/alts'&&m==='GET')return ok([...altsOf(db,account(q.account).id)].map(([sec_uid,alts])=>({sec_uid,alts})));
       if(p==='/api/cleanups/collected'&&m==='GET')return ok(collectedAuthors(db,account(q.account).id));
       if(p==='/api/cleanups/import'&&m==='POST')return ok(importCleanups(db,await bodyOf(req,64*1024*1024)));
       r=/^\/api\/cleanups\/([^/]+)$/.exec(p);
@@ -285,7 +287,7 @@ export async function createApp({demo=false,port=5178,dataDir=process.env.DM_DAT
         account(b.account);valid(typeof b.type==='string'&&Array.isArray(b.targets??[])&&(b.targets??[]).every(idval)&&isObj(b.params??{}));
         if(b.type==='unfollow'&&b.params?.scan!=null){
           await getSession(b.account);
-          return ok(startCleanupUnfollow(db,queue,b.params.scan,{...b,protectMutual:b.params.protectMutual??true,uncollect:b.params.uncollect}));
+          return ok(startCleanupUnfollow(db,queue,b.params.scan,{...b,protectMutual:b.params.protectMutual??true,uncollect:b.params.uncollect,alts:b.params.alts}));
         }
         if(b.type==='follow'&&b.params?.scan!=null)return ok(startCleanupRefollow(db,queue,b));
         valid(!b.params?.authors,'请从清理记录发起');

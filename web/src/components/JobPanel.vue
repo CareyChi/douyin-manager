@@ -11,7 +11,7 @@ import SyncProgress from './SyncProgress.vue';
 import UiButton from './UiButton.vue';
 import UiImage from './UiImage.vue';
 import { accounts, activeJobs, currentJob, finishedJob, panel } from '../stores.js';
-import { JOB_LABELS, formatDuration } from '../format.js';
+import { jobLabel, formatDuration } from '../format.js';
 import { newTask } from './taskEntry.js';
 import { describe, isUnknown, ITEM_STATUS, jobStatus, syncProgress, timeLeft } from './jobUtils.js';
 import { useFound, useJobResults, useNow } from './jobResults.js';
@@ -53,20 +53,20 @@ const enter = () => {
   <div v-else class="panel-job">
     <div v-if="shown.length > 1" class="tabs" role="group" aria-label="切换任务">
       <button v-for="j in shown" :key="j.id" type="button" :aria-pressed="j.id === job.id" @click="picked = j.id">
-        <span class="swipe" :class="{ 'is-on': j.id === job.id }">{{ JOB_LABELS[j.type] ?? j.type }}</span>
+        <span class="swipe" :class="{ 'is-on': j.id === job.id }">{{ jobLabel(j) }}</span>
         <span class="aux">{{ jobStatus(j, activeJobs) }}</span>
       </button>
     </div>
 
     <div class="headline">
       <p>
-        <strong>{{ JOB_LABELS[job.type] ?? job.type }}</strong>
+        <strong>{{ jobLabel(job) }}</strong>
         <span class="muted">{{ jobStatus(job, activeJobs) }}<template v-if="accounts.list.length > 1"> · {{ accountName(job.account_id) }}</template></span>
       </p>
       <p v-if="job.total" class="count"><AnimatedNumber :value="handled" /><span class="muted"> / {{ job.total }}</span></p>
     </div>
     <SyncProgress v-if="progress && (job.type === 'sync' || !job.total)" :progress="progress" :paused="job.status !== 'running'" />
-    <ProgressBar v-else :value="handled" :max="job.total" :paused="job.status !== 'running'" :label="JOB_LABELS[job.type]" />
+    <ProgressBar v-else :value="handled" :max="job.total" :paused="job.status !== 'running'" :label="jobLabel(job)" />
     <dl>
       <div><dt>已用时间</dt><dd>{{ elapsed }}</dd></div>
       <div v-if="left != null"><dt>预计剩余</dt><dd>{{ formatDuration(left) }}</dd></div>

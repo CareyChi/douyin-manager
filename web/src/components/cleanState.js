@@ -10,6 +10,7 @@ const DAY = 86400;
 export const CONDITIONS = {
   bio: { reason: '性别对立言论', short: '性别对立' },
   flattery: { reason: '迎合女性言论', short: '迎合女性' },
+  temper: { reason: '简介臭脾气', short: '简介臭脾气' },
   zero: { reason: '没有发布过作品', short: '没发过作品' },
   inactive: { reason: '长期未更新', short: '长期未更新' },
   muted: { reason: '疑似被禁言', short: '疑似禁言' },
@@ -31,6 +32,15 @@ export async function collectedOf(account, ids) {
   const text = synced ? (count ? `取消他们的 ${formatNumber(count)} 条作品` : '没有他们的作品') : `先同步收藏，再取消他们的作品${count ? `（已知 ${formatNumber(count)} 条）` : ''}`;
   return { count, synced, text };
 }
+
+/** 简介里写明、又在关注列表里的小号：Map(主号 → 小号) */
+export const loadAlts = async (account) => new Map((await api.alts(account)).map((r) => [r.sec_uid, r.alts]));
+/** 取关这些人时会一并取关的小号。这次命中的人不算：要取关的已在名单里，没勾选的要保留。与后端 unfollowAlts 一致 */
+export function altsFor(alts, ids, hits, protectMutual) {
+  const known = new Set(hits.map((u) => u.sec_uid));
+  return [...new Map(ids.flatMap((id) => alts.get(id) ?? []).filter((u) => !known.has(u.sec_uid) && !(protectMutual && u.mutual)).map((u) => [u.sec_uid, u])).values()];
+}
+export const altFact = (list) => ['小号', `同步取关 ${formatNumber(list.length)} 人：${list.slice(0, 3).map((u) => u.nickname).join('、')}${list.length > 3 ? ' 等' : ''}`];
 
 const ORDER = Object.keys(CONDITIONS);
 export const conditionColor = (key) => `var(--c-${key})`;
@@ -122,10 +132,11 @@ export const previewIncomplete = (key, { scanPosts }) => ['zero', 'inactive', 'b
  * 只用本地已有资料判断，供选条件时点亮点阵；正式结果以扫描为准。
  * 耗时的文本匹配由预览线程计算。返回 (user) => 符合的条件键数组
  */
-export function previewer({ days, minFollowers, bioHits, flatteryHits, keywordHits }, now = Date.now() / 1000) {
+export function previewer({ days, minFollowers, bioHits, flatteryHits, temperHits, keywordHits }, now = Date.now() / 1000) {
   const tests = {
     bio: (u) => bioHits.has(u.sec_uid),
     flattery: (u) => flatteryHits.has(u.sec_uid),
+    temper: (u) => temperHits.has(u.sec_uid),
     zero: (u) => u.aweme_count === 0,
     inactive: (u) => u.aweme_count !== 0 && u.last_post_at > 0 && now - u.last_post_at > days * DAY,
     muted: (u) => Boolean(u.muted),
@@ -205,6 +216,7 @@ export function loadSaved(accountId) {
     scanPosts: true,
     minFollowers: 100,
     protectMutual: true,
+    alts: true,
     customKeywords: [],
     scanId: null,
     runId: null,

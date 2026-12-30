@@ -1,5 +1,6 @@
 // 把平台响应收窄为本地模型。字段缺失不等同于零，更不能据此清空关系。
 const messages = { login: '请登录账号', disconnected:'浏览器连接已断开，请重新连接', limited: '请求受限', captcha: '需要人工验证，请在浏览器窗口中完成', banned: '账号已封禁', notfound: '账号或内容不存在', failed: '请求失败', 'unknown-write':'写入结果未知，未自动重试，请先在抖音核对' };
+import { unfollowAlts } from './alts.js';
 import { uncollectAuthors } from './uncollect.js';
 export class DouyinError extends Error {
   constructor(kind, message = messages[kind]) {
@@ -219,6 +220,7 @@ function validateWrite(type,p,targets) {
   if(type==='move-collect') oneId(p.folder_id);
   if(type==='unfollow' && p.protectMutual!=null && typeof p.protectMutual!=='boolean') bad('互关保护值无效');
   if(type==='unfollow' && p.uncollect!=null && typeof p.uncollect!=='boolean') bad('取消收藏选项无效');
+  if(type==='unfollow' && p.alts!=null && typeof p.alts!=='boolean') bad('取关小号选项无效');
   return type==='folder-create'?['new-folder']:targets;
 }
 async function checkIdentity(ctx,s) {
@@ -397,6 +399,6 @@ export function registerWrites(queue) {
       prepare:(ctx,targets)=>type==='uncollect'&&ctx.params.authors===true?uncollectAuthors.prepare(ctx,targets):validateWrite(type,ctx.params,targets),
       run:(ctx,item)=>runWrite(ctx,type,item.target_id),
       ...(type==='uncollect'?{ready:uncollectAuthors.ready}:{}),
-      ...(type==='unfollow'?{finish:ctx=>uncollectAuthors.afterUnfollow(queue,ctx)}:{})});
+      ...(type==='unfollow'?{finish:ctx=>{unfollowAlts(queue,ctx);uncollectAuthors.afterUnfollow(queue,ctx);}}:{})});
   }
 }

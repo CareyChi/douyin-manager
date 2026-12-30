@@ -42,6 +42,7 @@ const uncollect = defineModel('uncollect', { type: Boolean });
 const ROWS = [
   { key: 'bio', parts: ['有性别对立或排斥男性的言论'] },
   { key: 'flattery', parts: ['夸捧、迎合女性的言论'] },
+  { key: 'temper', parts: ['简介臭脾气'], tag: '玻璃心、脾气差等' },
   { key: 'zero', parts: ['一条作品都没发过'] },
   { key: 'inactive', parts: ['超过', { param: 'days', label: '未更新天数' }, '天没有更新'] },
   { key: 'muted', parts: ['账号被禁言'], tag: '疑似' },
@@ -157,7 +158,7 @@ const partial = computed(() => props.draft.conditions.some(atLeast));
           </div>
           <span class="count" :title="`本地资料中${atLeast(row.key) ? '至少' : ''}符合 ${counts[row.key]} 人`">
             <i v-if="has(row.key)" class="tint" :style="{ background: conditionColor(row.key) }" aria-hidden="true" />
-            <span v-if="atLeast(row.key)" class="least">至少</span>{{ previewPending && ['bio', 'flattery', 'keyword'].includes(row.key) ? '…' : formatNumber(counts[row.key]) }}
+            <span v-if="atLeast(row.key)" class="least">至少</span>{{ previewPending && ['bio', 'flattery', 'temper', 'keyword'].includes(row.key) ? '…' : formatNumber(counts[row.key]) }}
           </span>
         </div>
 
@@ -194,6 +195,9 @@ const partial = computed(() => props.draft.conditions.some(atLeast));
       </div>
       <div v-if="!revising" class="line">
         <UiSwitch v-model="direct">扫描完直接取关</UiSwitch>
+      </div>
+      <div v-if="!revising" class="line">
+        <UiSwitch v-model="draft.alts">同步取关小号</UiSwitch>
       </div>
       <div v-if="!revising" class="line">
         <UiSwitch v-model="uncollect">同时取消收藏作品</UiSwitch>
@@ -410,6 +414,16 @@ footer {
   margin-top: var(--s3);
   padding: var(--s3) 0;
   border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+/* 栏下方到控制条之间不露出后面的内容 */
+footer::after {
+  content: '';
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+  height: 96px;
   background: var(--bg);
 }
 .reading {

@@ -7,7 +7,7 @@ import { account, accounts, closeUser, confirm, connectAccount, dismissConfirm, 
 import { captureSubmission } from '../submission.js';
 import { formatDuration, formatNumber } from '../format.js';
 import { chooseAccount } from '../components/connectFlow.js';
-import { byCondition, codesOf, collectedOf, conditionLabel, estimateWrite, evidenceLabel, keptIds, startRefollow, tintOf } from '../components/cleanState.js';
+import { altFact, altsFor, byCondition, codesOf, collectedOf, conditionLabel, estimateWrite, evidenceLabel, keptIds, loadAlts, startRefollow, tintOf } from '../components/cleanState.js';
 import { files, pickExport, pickImport } from '../components/taskEntry.js';
 import CleanReview from '../components/CleanReview.vue';
 import HistoryRun from '../components/HistoryRun.vue';
@@ -33,7 +33,7 @@ const labels = r => r.conditions.map(c => conditionLabel(c, r.params));
 const sameSource = r => Boolean(r && account.value?.sec_uid && account.value.sec_uid === r.account.sec_uid);
 // 新建和继续操作还要求账号在线；已有任务掉线时照常显示。
 const sameLogin = r => sameSource(r) && online.value;
-const auditing = ref(false), protectMutual = ref(true), alsoUncollect = ref(false), submitted = ref(null);
+const auditing = ref(false), protectMutual = ref(true), alsoUncollect = ref(false), alsoAlts = ref(true), alts = shallowRef(new Map()), submitted = ref(null);
 const run = computed(() => {
   const id = record.value?.id;
   if (!id || !owner.value || !sameSource(record.value)) return null;
@@ -45,6 +45,7 @@ watch(() => run.value?.id, id => { if (id && !submitted.value) submitted.value =
 const canFollow = computed(() => sameLogin(record.value));
 const external = computed(() => Boolean(record.value?.imported && !canFollow.value));
 const hits = computed(() => record.value?.hits_list ?? []);
+const rowAlts = computed(() => (auditing.value && alsoAlts.value ? new Map(hits.value.map((u) => [u.sec_uid, altsFor(alts.value, [u.sec_uid], hits.value, protectMutual.value)])) : null));
 const shown = computed(() => hits.value.filter(u =>
   (outcome.value === 'all' || u.outcome === outcome.value) &&
   (condition.value === 'all' || u.evidence.some(e => e.code === condition.value))));
@@ -271,7 +272,10 @@ async function enterAudit() {
   await withBusy(async valid => {
     await load(true);
     if (!valid() || !canAudit.value) return;
-    condition.value = outcome.value = 'all'; protectMutual.value = record.value.params.protectMutual !== false; alsoUncollect.value = false;
+    condition.value = outcome.value = 'all'; protectMutual.value = record.value.params.protectMutual !== false; alsoUncollect.value = false; alsoAlts.value = true;
+    const found = await loadAlts(owner.value);
+    if (!valid()) return;
+    alts.value = found;
     selection.clear(); auditing.value = true;
     // 重新关注过的和清理页里手动保留的，默认不勾选
     const kept = keptIds(owner.value, record.value.id);
@@ -287,7 +291,7 @@ function loginSource() {
 async function unfollow() {
   if (!auditing.value || condition.value === 'unknown' || run.value || !reviewable(record.value) || !selection.size) return;
   await withBusy(async valid => {
-    const saved = record.value, accountId = owner.value, keep = protectMutual.value, also = alsoUncollect.value;
+    const saved = record.value, accountId = owner.value, keep = protectMutual.value, also = alsoUncollect.value, withAlts = alsoAlts.value;
     const allowedKey = r => {
       const excluded = barriers(r,keep);
       // 执行身份和保护判断依赖的字段都要一致，同名记录被换掉时重新确认。
@@ -296,7 +300,7 @@ async function unfollow() {
     const before = allowedKey(saved), targets = selection.ids();
     const guard = captureSubmission({
       ids: targets, account: accountId,
-      scope: () => JSON.stringify([generation,identity.value,online.value,recordId.value,auditing.value,protectMutual.value,alsoUncollect.value,condition.value,outcome.value,run.value?.id]),
+      scope: () => JSON.stringify([generation,identity.value,online.value,recordId.value,auditing.value,protectMutual.value,alsoUncollect.value,alsoAlts.value,condition.value,outcome.value,run.value?.id]),
       read: async () => {
         const fresh = await api.cleanup(saved.id);
         if (!valid() || !reviewable(fresh) || fresh.id !== saved.id || fresh.imported !== saved.imported || allowedKey(fresh) !== before) return [];
@@ -306,12 +310,14 @@ async function unfollow() {
     });
     const settings = await api.settings();
     if (!valid() || !guard.current()) return;
-    const facts = [['账号',account.value.nickname],['人数',formatNumber(targets.length)+' 人'],['预计用时',formatDuration(estimateWrite(targets.length,settings))]];
+    const extra = withAlts ? altsFor(await loadAlts(accountId), targets, hits.value, keep) : [];
+    if (!valid() || !guard.current()) return;
+    const facts = [['账号',account.value.nickname],['人数',formatNumber(targets.length)+' 人'],...(extra.length ? [altFact(extra)] : []),['预计用时',formatDuration(estimateWrite(targets.length+extra.length,settings))]];
     if (also) facts.push(['收藏', (await collectedOf(accountId, targets)).text]);
     if (!valid() || !guard.current()) return;
     if (saved.imported) facts.push(['记录来源','导入的记录'],['扫描时间',stamp(saved.created_at)]);
     await guard.run(people => confirm({title:'取关 '+formatNumber(people.length)+' 人',facts,people,confirmText:'取关',danger:true}), async () => {
-      const job = await startCleanupUnfollow(saved.id,{account:accountId,targets,protectMutual:keep,uncollect:also});
+      const job = await startCleanupUnfollow(saved.id,{account:accountId,targets,protectMutual:keep,uncollect:also,alts:withAlts});
       if (!valid()) return;
       submitted.value = job.id; exitAudit();
     });
@@ -373,11 +379,11 @@ const actions = computed(() => condition.value === 'unknown' || run.value ? [] :
         </div>
         <div class="review-panel">
           <div class="filters">
-            <span v-if="auditing" class="checks"><label><input type="checkbox" v-model="protectMutual"> 保留互相关注的人</label><label><input type="checkbox" v-model="alsoUncollect"> 同时取消收藏作品</label></span>
+            <span v-if="auditing" class="checks"><label><input type="checkbox" v-model="protectMutual"> 保留互相关注的人</label><label><input type="checkbox" v-model="alsoAlts"> 同步取关小号</label><label><input type="checkbox" v-model="alsoUncollect"> 同时取消收藏作品</label></span>
             <label v-else>执行结果 <select v-model="outcome" :disabled="condition === 'unknown'"><option value="all">全部结果</option><option v-for="(label,key) in outcomes" :key="key" :value="key">{{ label }}</option></select></label>
             <span v-if="auditing" class="aux">已选 {{ formatNumber(selection.size) }} 人，可按原因筛选后调整</span>
           </div>
-          <CleanReview history :params="record.params" :auditing="auditing" :blocked="blocked" :can-follow="canFollow" :external="external" :outcomes="outcomes" :hits="hits" :shown="shown" :unknown="record.unknown_list" :conditions="record.conditions" :outcome="outcome" v-model:filter="condition" @hover="hover = $event"/>
+          <CleanReview history :alts-on="rowAlts" :params="record.params" :auditing="auditing" :blocked="blocked" :can-follow="canFollow" :external="external" :outcomes="outcomes" :hits="hits" :shown="shown" :unknown="record.unknown_list" :conditions="record.conditions" :outcome="outcome" v-model:filter="condition" @hover="hover = $event"/>
         </div>
       </div>
     </template>

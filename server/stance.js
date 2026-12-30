@@ -57,7 +57,8 @@ const AWAY = '(?:勿扰|勿进|勿关|勿来|滚|爬开|爬远|走开|死开|远
 const VILE = '(?:垃圾|恶心|下头|普信|普却|油腻|猥琐|低贱|下贱|犯贱|贱|烂|废物|废柴|愚蠢|蠢|丑陋|丑|臭|该死|去死|死绝|死光|没一个好|没有?好东西|没有?一个好|不是好?东西|不是人|不配|骗子|肮脏|脏|有毒|祸害|癌|蛆|畜生|畜牲|畜|阉|绝种|灭绝|绝后|劣等|劣质|劣根|自恋|巨婴|爹味|恶臭|恶毒|自私|虚伪|没用|无能|不可信|信不过|靠不住|多余|寄生|吸血|管不住|下半身|原罪|基因缺陷|低等|不如狗)';
 const ALL = '(?:都|全|没一个|所有|一切|任何|天下|就是|果然|永远|本质|普遍|这个性别|这种生物|这个物种)';
 const FEMALE = '(?:女(?!装|鞋|包|裤|款|友|朋|儿|婿|主|配|科)(?:的|生|性|孩子?|粉|士|人)?|姐妹|集美|姬美|姐姐)';
-const ONLY = '(?:仅限?|只(?:限|给|对|让|收|欢迎|接受|允许|想给|和|跟|加|回|想)?|限|专属|专供|only)';
+// “只宠女粉”是迎合，不是排斥
+const ONLY = '(?:仅限?|只(?!宠|爱|疼)(?:限|给|对|让|收|欢迎|接受|允许|想给|和|跟|加|回|想)?|限|专属|专供|only)';
 // “不讨厌”“别拉黑”是反过来的意思；“不要忘记关注”是邀请。
 const NOT = '(?<!不|没|不是|并非|别|不要)';
 const GAP = '(?:(?!忘|错过|客气|害羞|犹豫|吝啬)[^|]){0,3}?';
@@ -153,27 +154,77 @@ export function wordFinder(entries = []) {
   };
 }
 
-// —— 迎合女性：夸捧、讨好女性，但不排斥男性。没人会刻意规避这类说法，直接匹配原文 ——
+// —— 迎合女性：综合判断是不是在有意夸捧、讨好女性（不排斥男性）——
+// 顺手打的 #女性力量 只是蹭标签，单独几条不算；看正文怎么说、占近期作品多少、说法是否多样、简介有没有明说。
 const HER = '(?:女(?:人|生|孩子?|性)|姐妹|姐姐|小仙女)们?';
-const ANY = '[^\\s#，。！？；、,.!?;|]';
+const ANY = '[^\\s#＃，。！？；、,.!?;|]';
+// “女性力量训练”说的是练力量，不是夸捧。
 const PRAISE = [
-  [2, '女性(?:力量|之光|互助|万岁)|她力量|girls?power|girlshelpgirls|(?:女性|女生|女孩)至上|(?<!不)媚女'],
-  [2, `(?:致敬|赞美|歌颂)${ANY}{0,4}?女性|女性${ANY}{0,3}?(?:真|最|很|太|多么?)伟大`],
-  [2, '宠爱?(?:女粉|女生|女孩|姐妹|姐姐)'],
-  [2, `${HER}${ANY}{0,3}?(?:就(?:该|要|是|应该)|值得|生来|天生|永远|都是?|本来就?)${ANY}{0,6}?(?:被爱|被宠|宠爱|最好|最美|最棒|公主|女王|仙女|发光|闪闪|闪耀|优秀|伟大|完美|了不起)`],
-  [2, `${HER}${ANY}{0,6}?(?:铠甲|奢侈品|底气)`],
-  [1, '独立女性|大女主(?!短?剧|文|小说|漫)|清醒女'],
-].map(([score, source]) => ({ score, re: new RegExp(source, 'giu') }));
+  '女性力量(?!训练|肌肉|举|区|教练|课|房)|女性(?:之光|互助)|她力量|girls?power|girlshelpgirls',
+  '独立女性|大女主(?!短?剧|文|小说|漫)|清醒女',
+  '女性万岁|(?:女性|女生|女孩)至上|(?<!不)媚女',
+  `(?:致敬|赞美|歌颂)${ANY}{0,4}?女性|女性${ANY}{0,3}?(?:真|最|很|太|多么?)伟大`,
+  '宠爱?(?:女粉|女生|女孩|姐妹|姐姐)',
+  `${HER}${ANY}{0,3}?(?:就(?:该|要|是|应该)|值得|生来|天生|永远|都是?|本来就?)${ANY}{0,6}?(?:被爱|被宠|宠爱|最好|最美|最棒|公主|女王|仙女|发光|闪闪|闪耀|优秀|伟大|完美|了不起)`,
+  `${HER}${ANY}{0,6}?(?:铠甲|奢侈品|底气)`,
+].map(source => new RegExp(source, 'giu'));
+// 前两类是口号：简介里写 2 分，“独立女性”“大女主”多是自我介绍，只 1 分。
+const SLOGAN = 0, VAGUE = 1;
+/** 夸捧的说法：spoken 为写在正文里的，否则只是标签 */
 function praise(raw) {
-  const found = PRAISE.flatMap(({ score, re }) => [...String(raw ?? '').matchAll(re)].map(m => ({ score, raw: m[0] })));
-  return { score: Math.max(0, ...found.map(x => x.score)), matched: [...new Set(found.map(x => x.raw))] };
+  const text = String(raw ?? '');
+  if (/短剧|爽文|小说|追剧/u.test(text)) return [];
+  return PRAISE.flatMap((re, kind) => [...text.matchAll(re)].map(m => ({ kind, raw: m[0], spoken: kind !== VAGUE && !/[#＃][^\s#＃]*$/u.test(text.slice(0, m.index)) })));
 }
-/** 夸捧女性的说法。昵称或简介里明说一次即算；作品标题至少两条，泛泛的词要更多 */
+/**
+ * 满 3 分才算。昵称、简介：明说的 3 分，泛泛的 1 分。作品（至少 3 条）：正文里夸捧每条 1 分，最多 3 分；
+ * 占近期作品三成以上加 1 分、过半再加 1 分；说法多样（三种，或过半作品里有两种）加 1 分。
+ */
 export function flatter({ nickname, signature, titles = [] }) {
-  const said = [['nickname', nickname], ['signature', signature]].map(([source, text]) => ({ source, text: text ?? '', ...praise(text) })).filter(x => x.score);
-  const posts = titles.map((text, index) => ({ source: 'post', text, index, ...praise(text) })).filter(x => x.score).sort((a, b) => b.score - a.score);
-  const score = said.reduce((n, x) => n + x.score, 0) + (posts.length > 1 ? posts.reduce((n, x) => n + x.score / 2, 0) : 0);
-  return { hit: score >= 2, quotes: [...said, ...posts.slice(0, 6)].map(({ score: _, ...q }) => q) };
+  const said = [['nickname', nickname], ['signature', signature]].map(([source, text]) => ({ source, text: text ?? '', list: praise(text) })).filter(x => x.list.length);
+  const posts = titles.map((text, index) => ({ source: 'post', text, index, list: praise(text) })).filter(x => x.list.length);
+  let score = Math.max(0, ...said.flatMap(x => x.list).map(m => (!m.spoken ? 1 : m.kind === SLOGAN ? 2 : 3)));
+  if (posts.length >= 3) {
+    const share = posts.length / titles.length;
+    const kinds = new Set(posts.flatMap(x => x.list).map(m => m.kind));
+    score += Math.min(3, posts.filter(x => x.list.some(m => m.spoken)).length) + (share >= 0.3) + (share >= 0.5) + (kinds.size >= (share >= 0.5 ? 2 : 3));
+  }
+  // 依据先列写在正文里的
+  posts.sort((x, y) => y.list.some(m => m.spoken) - x.list.some(m => m.spoken));
+  return { hit: score >= 3, score, quotes: [...said, ...posts.slice(0, 6)].map(({ list, ...q }) => ({ ...q, matched: [...new Set(list.map(m => m.raw))] })) };
+}
+
+// —— 简介臭脾气：综合判断是不是在说自己脾气差、情绪不稳定、玻璃心、病娇等，不靠单个词 ——
+// 明说自己脾气的 2 分；只有一个性格词的 1 分；动辄拉黑、骂人等表现每条 1 分；友好的话每条减 1 分。满 2 分且有自述才算。
+const NOT_ME = '(?<!(?:不|别|勿|没有?|戒掉?|戒|拒绝|远离|告别|改掉|无|抵制|讨厌|不要|不能|不会|不是|请|谢绝|禁止?)(?:再|太|那么|这么|要|当|做|个|是|一切|所有|任何|的)?)';
+const NOT_YOU = `(?!${ANY}{0,2}?(?:别|勿|不要|慎|绕|走开|走远|滚|划走|退散|莫|出门|离开|远离|禁))`;
+const VERY = '(?:真的?|有点|有些|很|比较|超级?|巨|非常|特别|极其?|也|又)*';
+const MOOD = [
+  [2, `(?<!(?:没有?|别|改掉?|收起)(?:什么|发|有)?)(?:脾气${VERY}(?:差|坏|臭|大|爆|暴[躁燥]?|火爆|古怪|怪|急|烂)|脾气(?:真的?|也)?(?:不太|不是很|不怎么|不)好|臭脾气|坏脾气|暴脾气)(?!吗|嘛)`],
+  [2, `${NOT_ME}(?:情绪${VERY}(?:不(?:太|是很)?稳定?|(?:容易|经常)(?:失控|崩溃))|喜怒无常|阴晴不定|病娇|公主病|易怒)${NOT_YOU}`],
+  [1, `${NOT_ME}(?:玻璃心|(?<!皮肤|肌肤|屏障|过)敏感(?!肌|皮|话题|词|内容|部位|度|期|信息|问题|时期|人群|头皮|牙)|矫情|(?<![合工制操创动])(?:小|大)?作精(?![选致品彩细准])|暴[躁燥]|疯批|小心眼|爱?记仇|起床气|没(?:有|什么)?耐心|难哄|不好(?:惹|相处|哄))${NOT_YOU}`],
+  [1, '(?:有点|有些|超级?有|很有|是有)脾气'],
+].map(([score, source]) => ({ score, re: new RegExp(source, 'gu') }));
+const ACTING = /别烦|别惹|惹(?:我|毛)|不惯着|不接受(?:任何)?批评|看不惯|受不了|厌蠢|毒舌|哭半宿|骂我|爱哭|流眼泪|自卑|内耗严重|翻脸|什么态度|(?:不喜欢|不爽)(?:就|请)?(?:滚|划走|走开|别看)|(?:拉黑|删评|骂人|开骂|怼人|直接怼)/gu;
+// 广告、搬运、骚扰等是正常声明，不说明脾气。
+const NOTICE = /广告|营销|推广|推销|同行|盗图|盗视频|搬运|代理|微商|骚扰|诈骗|骗|商务|合作|互关|互粉|私信|黄|色情/u;
+const GENTLE = /温柔|情绪(?:很|超级?|非常)?稳定|脾气(?:很|超级?|挺)?好(?!坏)|(?<!没)(?<!没有)有耐心|友好|友善|爱笑|随和/gu;
+/** 简介里自述脾气的说法。@ 到的昵称不算 */
+export function temper(signature) {
+  const text = String(signature ?? '').replace(/@[^\s@]+/gu, m => ' '.repeat(m.length));
+  const own = [];
+  for (const { score, re } of MOOD) for (const m of text.matchAll(re)) if (!own.some(x => m.index < x.to && x.from < m.index + m[0].length)) own.push({ score, raw: m[0], from: m.index, to: m.index + m[0].length });
+  if (!own.length) return { hit: false, score: 0, matched: [] };
+  const acting = [], seen = new Set();
+  for (const m of text.matchAll(ACTING)) {
+    // 只看同一小句
+    const clause = /[^\s，。,！!；;]*$/u.exec(text.slice(0, m.index))[0] + /^[^\s，。,！!；;]*/u.exec(text.slice(m.index))[0];
+    if (seen.has(m[0]) || NOTICE.test(clause) || own.some(x => m.index < x.to && x.from < m.index + m[0].length)) continue;
+    seen.add(m[0]); acting.push(m[0]);
+  }
+  const said = [...new Map(own.map(x => [x.raw, x])).values()];
+  const score = said.reduce((n, x) => n + x.score, 0) + Math.min(2, acting.length) - new Set(text.match(GENTLE) ?? []).size;
+  return { hit: score >= 2, score, matched: [...said.map(x => x.raw), ...acting] };
 }
 
 /** 综合昵称、简介与近期作品标题判断 */

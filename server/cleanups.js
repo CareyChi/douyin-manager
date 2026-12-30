@@ -3,7 +3,7 @@ import { uncollectAuthors } from './uncollect.js';
 const final = ['done','failed','canceled'];
 const marks = ['hit','clear','protected','failed','todo'];
 const outcomes = ['done','failed','skipped','pending','kept','refollowed'];
-const keys = ['bio','flattery','zero','inactive','muted','canceled','banned','notFollowingBack','private','business','lowFollowers','keyword'];
+const keys = ['bio','flattery','temper','zero','inactive','muted','canceled','banned','notFollowingBack','private','business','lowFollowers','keyword'];
 const defaults = {days:90,minFollowers:100,protectMutual:true,sensitivity:'standard',scanPosts:true,customKeywords:[]};
 const now = () => Math.floor(Date.now()/1000);
 const error = (message,status=400) => Object.assign(Error(message),{status});
@@ -46,7 +46,7 @@ function options(p){
 function evidence(v){
   obj(v);const e={code:one(v.code,keys),reason:str(v.reason,512)};
   switch(e.code){
-    case 'keyword':case 'bio':case 'flattery':
+    case 'keyword':case 'bio':case 'flattery':case 'temper':
       e.quotes=arr(v.quotes,64).map(q=>{
         obj(q);const o={source:one(q.source,['nickname','signature','post']),text:str(q.text,long),matched:arr(q.matched,long).map(s=>str(s,long))};
         if(q.aweme_id!=null)o.aweme_id=id(q.aweme_id);
@@ -369,8 +369,8 @@ export function startCleanupRefollow(db,queue,body){
   return queue.create({account,type:'follow',targets,params:{scan}});
 }
 export function startCleanupUnfollow(db,queue,id,body){
-  const {account,targets,protectMutual,uncollect}=obj(body);
-  if(typeof account!=='string'||typeof protectMutual!=='boolean'||uncollect!=null&&typeof uncollect!=='boolean'||!peopleList(targets))throw error('取关名单或保护设置无效');
+  const {account,targets,protectMutual,uncollect,alts}=obj(body);
+  if(typeof account!=='string'||typeof protectMutual!=='boolean'||[uncollect,alts].some(v=>v!=null&&typeof v!=='boolean')||!peopleList(targets))throw error('取关名单或保护设置无效');
   const local=db.jobs.get(id);
   if(local?.type==='scan'&&!final.includes(local.status))throw error('扫描尚未结束',409);
   const r=cleanupDetail(db,id),owner=db.accounts.get(account);
@@ -386,7 +386,7 @@ export function startCleanupUnfollow(db,queue,id,body){
       const {record}=db.raw.prepare('SELECT record FROM cleanups WHERE id=?').get(id);
       mergeWhitelist(db,JSON.parse(record),owner);
     }
-    return queue.create({account,type:'unfollow',targets,params:{protectMutual,scan:id,...(uncollect?{uncollect}:{})}});
+    return queue.create({account,type:'unfollow',targets,params:{protectMutual,scan:id,...(uncollect?{uncollect}:{}),...(alts?{alts}:{})}});
   });
 }
 // 随时为记录里已取关的人取消收藏他们的作品。

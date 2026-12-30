@@ -14,7 +14,7 @@ import ScanMatrix from '../components/ScanMatrix.vue';
 import StateView from '../components/StateView.vue';
 import UiButton from '../components/UiButton.vue';
 import UiSwitch from '../components/UiSwitch.vue';
-import { CONDITIONS, byCondition, codesOf, collectedOf, estimateScan, estimateWrite, keptIds, loadSaved, persist, saveKept, previewer, review, conditionLabel, evidenceLabel, ruleParams, rulesChanged, tally, tintOf, wordListError } from '../components/cleanState.js';
+import { altFact, altsFor, CONDITIONS, byCondition, codesOf, collectedOf, estimateScan, estimateWrite, keptIds, loadAlts, loadSaved, persist, saveKept, previewer, review, conditionLabel, evidenceLabel, ruleParams, rulesChanged, tally, tintOf, wordListError } from '../components/cleanState.js';
 import { pickExport, pickImport } from '../components/taskEntry.js';
 import { useCleanItems } from '../components/cleanItems.js';
 import { BULK, captureSubmission, readPages } from '../submission.js';
@@ -308,13 +308,13 @@ onBeforeUnmount(() => (review.active = false));
 // ---- 选条件 ----
 
 // 只在整条词语提交或名单变化后计算。匹配在 Worker 运行，旧任务随输入/账号/页面变化终止。
-const previewHits = shallowRef({ bio: new Set(), flattery: new Set(), keyword: new Set() });
+const previewHits = shallowRef({ bio: new Set(), flattery: new Set(), temper: new Set(), keyword: new Set() });
 const previewPending = ref(false);
 const previewError = ref('');
 watch(
   [stage, loaded, words, () => draft.value.customKeywords, () => draft.value.sensitivity],
   ([at, users, extra, custom, sensitivity], _, cleanup) => {
-    previewHits.value = { bio: new Set(), flattery: new Set(), keyword: new Set() };
+    previewHits.value = { bio: new Set(), flattery: new Set(), temper: new Set(), keyword: new Set() };
     previewPending.value = false;
     previewError.value = '';
     if (at !== 'setup' || !users.length) return;
@@ -324,7 +324,7 @@ watch(
     previewPending.value = true;
     worker.onmessage = ({ data }) => {
       if (!active) return;
-      previewHits.value = { bio: new Set(data.bio), flattery: new Set(data.flattery), keyword: new Set(data.keyword) };
+      previewHits.value = { bio: new Set(data.bio), flattery: new Set(data.flattery), temper: new Set(data.temper), keyword: new Set(data.keyword) };
       previewPending.value = false;
       worker.terminate();
     };
@@ -342,7 +342,7 @@ watch(
   },
   { immediate: true },
 );
-const preview = computed(() => previewer({ days: draft.value.days, minFollowers: draft.value.minFollowers, bioHits: previewHits.value.bio, flatteryHits: previewHits.value.flattery, keywordHits: previewHits.value.keyword }));
+const preview = computed(() => previewer({ days: draft.value.days, minFollowers: draft.value.minFollowers, bioHits: previewHits.value.bio, flatteryHits: previewHits.value.flattery, temperHits: previewHits.value.temper, keywordHits: previewHits.value.keyword }));
 const codes = computed(() => new Map(people.value.map((u) => [u.sec_uid, preview.value(u)])));
 const isProtected = (u) => u.whitelisted || (draft.value.protectMutual && u.mutual);
 const counts = computed(() => {
@@ -403,6 +403,18 @@ watch([accountId, stage], () => (direct.value = uncollect.value = false));
 /** 审核时的同一选择，初值沿用扫描时的 */
 const reviewUncollect = ref(false);
 watch([accountId, () => scanJob.value?.id, () => Boolean(scanJob.value?.params.uncollect)], ([, , on]) => (reviewUncollect.value = on), { immediate: true });
+/** 同步取关小号：审核时的初值沿用扫描时的，名单变化时重读 */
+const reviewAlts = ref(true);
+watch([accountId, () => scanJob.value?.id, () => scanJob.value?.params.alts !== false], ([, , on]) => (reviewAlts.value = on), { immediate: true });
+const alts = shallowRef(new Map());
+watch([accountId, () => scanJob.value?.id, () => stage.value === 'review' && loaded.value], async ([owner, , ready]) => {
+  alts.value = new Map();
+  if (!ready || owner == null) return;
+  let read;
+  if ((await attempt(async () => (read = await loadAlts(owner)))) && accountId.value === owner) alts.value = read;
+}, { immediate: true });
+const protectsMutual = computed(() => scanJob.value?.params.protectMutual !== false);
+const rowAlts = computed(() => (reviewAlts.value ? new Map(hits.value.map((u) => [u.sec_uid, altsFor(alts.value, [u.sec_uid], hits.value, protectsMutual.value)])) : null));
 /** 已设好条件，正等关注同步完 */
 const waiting = computed(() => stage.value === 'scan' && scanJob.value.status === 'queued' && Boolean(scanJob.value.params.afterSync));
 async function leaveWaiting() {
@@ -421,11 +433,11 @@ async function scanNow() {
   await startScan(params);
 }
 
-const confirmDirect = ({ conditions, mode, minFollowers, protectMutual, uncollect: also }, confirmText) =>
+const confirmDirect = ({ conditions, mode, minFollowers, protectMutual, uncollect: also, alts: withAlts }, confirmText) =>
   confirm({
     title: '扫描完直接取关',
     message: '命中的人不经审核直接取关，判断可能有误。取关后可以在完成页重新关注。',
-    facts: [['条件', conditions.map((k) => conditionLabel(k, { minFollowers })).join(mode === 'all' ? ' 且 ' : '、')], ['互相关注的人', protectMutual !== false ? '保留' : '不保留'], ...(also ? [['收藏', '取消他们的作品，不能撤销']] : [])],
+    facts: [['条件', conditions.map((k) => conditionLabel(k, { minFollowers })).join(mode === 'all' ? ' 且 ' : '、')], ['互相关注的人', protectMutual !== false ? '保留' : '不保留'], ...(withAlts !== false ? [['小号', '简介里写明的小号同步取关']] : []), ...(also ? [['收藏', '取消他们的作品，不能撤销']] : [])],
     confirmText,
     danger: true,
   });
@@ -447,6 +459,7 @@ async function start(afterSync = false) {
   if (editing.value) return applyRules();
   const params = ruleParams(saved, words.value);
   if (afterSync) params.afterSync = true;
+  params.alts = saved.alts;
   if (uncollect.value) params.uncollect = true;
   if (direct.value) {
     if (!(await confirmDirect(params, afterSync ? '同步完自动执行' : '开始'))) return;
@@ -519,9 +532,10 @@ async function unfollow() {
   }
   const targets = chosenIds();
   const also = reviewUncollect.value;
+  const withAlts = reviewAlts.value;
   const guard = captureSubmission({
     ids: targets, account: owner,
-    scope: () => JSON.stringify([judging.value, scanJob.value?.id, filter.value, reviewUncollect.value]),
+    scope: () => JSON.stringify([judging.value, scanJob.value?.id, filter.value, reviewUncollect.value, reviewAlts.value]),
     read: async () => {
       // 原因标签只筛选展示；取关对象是整次扫描中已选的人。
       const [items, following, others] = await Promise.all([
@@ -532,8 +546,10 @@ async function unfollow() {
       return scanHits(items.values(), new Map(following.map(u => [u.sec_uid, u])), job, owner).filter(u => !retained.has(u.sec_uid) && !others.has(u.sec_uid));
     },
   });
+  const extra = withAlts ? altsFor(await loadAlts(owner), targets, hits.value, job.params.protectMutual !== false) : [];
   const facts = [['人数', `${formatNumber(targets.length)} 人`]];
-  if (settings.value) facts.push(['预计用时', formatDuration(estimateWrite(targets.length, settings.value))]);
+  if (extra.length) facts.push(altFact(extra));
+  if (settings.value) facts.push(['预计用时', formatDuration(estimateWrite(targets.length + extra.length, settings.value))]);
   if (also) facts.push(['收藏', (await collectedOf(owner, targets)).text]);
   if (!guard.current()) return;
   const limit = settings.value?.writeDailyLimit;
@@ -542,7 +558,7 @@ async function unfollow() {
     if (!(await confirm({ title: `取关 ${formatNumber(targets.length)} 人`, message, facts, people, confirmText: '取关', danger: true }))) return false;
     if (!guard.current()) return false;
     return accounts.list.find((a) => a.id === owner)?.connected !== false || await connectAccount(owner);
-  }, () => startJob('unfollow', targets, { protectMutual: job.params.protectMutual !== false, scan: job.id, ...(also ? { uncollect: true } : {}) }, { account: owner }));
+  }, () => startJob('unfollow', targets, { protectMutual: job.params.protectMutual !== false, scan: job.id, alts: withAlts, ...(also ? { uncollect: true } : {}) }, { account: owner }));
 }
 
 const retryUnknown = () => {
@@ -863,7 +879,10 @@ onBeforeUnmount(offOpen);
                 </span>
               </header>
               <CleanOthers :run="otherRun" class="also" />
-              <UiSwitch v-if="hits.length" v-model="reviewUncollect" class="also">同时取消收藏作品</UiSwitch>
+              <div v-if="hits.length" class="also switches">
+                <UiSwitch v-model="reviewAlts">同步取关小号</UiSwitch>
+                <UiSwitch v-model="reviewUncollect">同时取消收藏作品</UiSwitch>
+              </div>
               <StateView
                 v-if="!hits.length && !unknown.length"
                 compact
@@ -872,7 +891,7 @@ onBeforeUnmount(offOpen);
                 action-label="重新选条件"
                 @action="chooseAgain"
               />
-              <CleanReview v-else v-model:filter="filter" :hits="hits" :shown="shown" :unknown="unknown" :conditions="conditions" :params="scanJob.params" @whitelist="whitelist" @hover="hot = $event" @retry="retryUnknown" />
+              <CleanReview v-else v-model:filter="filter" :hits="hits" :shown="shown" :unknown="unknown" :conditions="conditions" :params="scanJob.params" :alts-on="rowAlts" @whitelist="whitelist" @hover="hot = $event" @retry="retryUnknown" />
             </template>
           </div>
         </Transition>
@@ -924,6 +943,11 @@ onBeforeUnmount(offOpen);
 }
 .also {
   margin-bottom: var(--s3);
+}
+.switches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2) var(--s5);
 }
 .when {
   font-size: var(--fs-head);

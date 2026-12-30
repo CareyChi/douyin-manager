@@ -98,11 +98,18 @@ test('靠多条标题累加才命中时，列出的标题足以支持结论', ()
 test('夸捧女性单独归类，不算性别对立；表情里的 ♂ 不指男性', () => {
   const titles = ['#女性肌肉力量 #女性力量训练的重要性', '#肌肉才是女生真正的奢侈品 #女性力量'];
   assert.equal(judge({ titles: [...titles, ...titles, ...titles] }).hit, false);
-  const found = flatter({ nickname: '健身', signature: '每天训练', titles });
+  assert.equal(flatter({ titles }).hit, false, '顺手打的标签不算');
+  assert.equal(flatter({ titles: [...Array(4).fill('练背 #女性力量'), ...Array(16).fill('日常')] }).hit, false, '占比低');
+  assert.equal(flatter({ titles: Array(20).fill('瑜伽 #女性力量') }).hit, false, '每条都带同一个标签');
+  // 过半作品反复用多种说法；正文里夸捧三条
+  const found = flatter({ nickname: '健身', signature: '每天训练', titles: [...Array(6).fill('练背 #女性力量'), ...Array(5).fill('练腿 #肌肉才是女生真正的奢侈品'), ...Array(6).fill('日常')] });
   assert.equal(found.hit, true);
-  assert.deepEqual(found.quotes[0].matched, ['女性力量']);
-  for (const t of ['只宠女粉', '女孩子就该被宠爱', '致敬每一位女性', '女人就是最美的']) assert.equal(flatter({ signature: t }).hit, true, t);
-  for (const t of ['', '女生穿搭 欢迎关注', '独立女性 自由摄影师', '大女主短剧推荐', '女孩子都爱喝的奶茶', '一个爱笑的女孩子', '力量训练教练']) assert.equal(flatter({ signature: t }).hit, false, t);
-  assert.equal(flatter({ titles: titles.slice(0, 1) }).hit, false, '一条标题不算');
+  assert.equal(found.quotes.length, 6);
+  const spoken = flatter({ titles: ['日常 #女性力量', '每个女生都是公主', '女孩子就该被宠爱', '致敬每一位女性', ...Array(16).fill('日常')] });
+  assert.equal(spoken.hit, true);
+  assert.deepEqual(spoken.quotes[0].matched, ['女生都是公主'], '正文里的依据排在前面');
+  for (const t of ['只宠女粉', '女孩子就该被宠爱', '致敬每一位女性', '女人就是最美的']) assert.deepEqual([flatter({ signature: t }).hit, hit(t)], [true, false], t);
+  for (const t of ['', '女生穿搭 欢迎关注', '独立女性 自由摄影师', '女性力量 健身教练', '大女主短剧推荐', '女孩子都爱喝的奶茶', '一个爱笑的女孩子', '力量训练教练']) assert.equal(flatter({ signature: t }).hit, false, t);
+  assert.equal(flatter({ titles: Array(20).fill('大女主爽文一口气看到大结局') }).hit, false);
   for (const t of ['🙅🏻‍♂️没有团队', '男性禁食，女性这样吃', '🏃‍♂️ 不要停']) assert.equal(hit(t), false, t);
 });

@@ -32,7 +32,7 @@ export function createDemoWorld(id = 'demo') {
   const epoch = nowSeconds();
   for (let i=1;i<=1600;i++) {
     const sec_uid = 'demo-u-' + i, uid = String(7000000+i);
-    const u = {sec_uid,uid,avatar_thumb:pic(i),nickname:'演示用户 ' + i + (i%29===0 ? ' 每天坚持训练和拉伸的长昵称' : ''), signature:i % 17 === 0 ? stanceBios[i / 17 % stanceBios.length] : i % 13 === 0 ? '新品体验与分享' : '日常记录 ' + i,
+    const u = {sec_uid,uid,avatar_thumb:pic(i),nickname:'演示用户 ' + i + (i%29===0 ? ' 每天坚持训练和拉伸的长昵称' : ''), signature:i % 29 === 0 ? '热爱训练，只宠女粉' : i % 41 === 0 ? '脾气不好，玻璃心\n小号：@演示用户 '+(i+1)+'\n日常分享' : i % 17 === 0 ? stanceBios[i / 17 % stanceBios.length] : i % 13 === 0 ? '新品体验与分享' : '日常记录 ' + i,
       aweme_count:i % 9 === 0 ? 0 : 3, follower_count:i % 997,
       secret:i % 7 === 0 ? 1 : 0, user_canceled:i % 43 === 0 ? 1 : 0, is_ban:i % 47 === 0 ? 1 : 0,
       enterprise_verify_reason:i % 11 === 0 ? '演示企业认证' : '', with_commerce_entry:i % 31 === 0 ? 1 : 0,
@@ -110,7 +110,7 @@ export function demoSession(opts={}) {
           const u=getUser(str(p.sec_user_id),true); if(!u) return fail(3170);
           const i=Number(u.sec_uid.split('-').at(-1)), days=i%6===0 ? 180 : i%40;
           const rows=Array.from({length:u.aweme_count},(_,j)=>({aweme_id:'demo-post-'+i+'-'+j,aweme_type:0,
-            desc:j===0?'演示置顶作品':i%23===0&&j<4?stanceTitles[j-1]:i%29===0&&j<4?'训练日记 #女性力量训练的重要性':'演示作品 '+j,author:u,create_time:w.epoch-(j===0?400:days+j)*DAY,video:{cover:pic(i),duration:1000,play_addr:{url_list:[demoClip]}},statistics:{}}));
+            desc:j===0?'演示置顶作品':i%23===0&&j<4?stanceTitles[j-1]:i%29===0&&j<4?'女孩子就该被宠爱 #女性力量':'演示作品 '+j,author:u,create_time:w.epoch-(j===0?400:days+j)*DAY,video:{cover:pic(i),duration:1000,play_addr:{url_list:[demoClip]}},statistics:{}}));
           return pagination(rows,p,{input:'max_cursor',next:'max_cursor',rows:'aweme_list'});
         }
         case 'GET /aweme/detail/': {

@@ -76,6 +76,9 @@ export const JOB_LABELS = {
   'folder-delete': '删除收藏夹',
 };
 
+/** 任务名称；取关主号后自动建的单独叫法 */
+export const jobLabel = (job) => (job.params?.altsOf ? '取关小号' : JOB_LABELS[job.type] ?? job.type);
+
 export const JOB_STATUS = {
   queued: '排队中',
   running: '进行中',

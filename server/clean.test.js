@@ -268,7 +268,7 @@ test('同步完自动扫描：设好条件后一直等到关注完整同步；�
   ok=true;queue.retry(sync);await until(()=>go);go();
   await until(()=>queue.list().rows.some(j=>j.type==='unfollow'&&j.status==='done'));
   assert.equal(queue.get(later).total,4);assert.deepEqual(removed.sort(),['one','two']);
-  const job=queue.list().rows.find(j=>j.type==='unfollow');assert.deepEqual(job.params,{protectMutual:true,scan:later});
+  const job=queue.list().rows.find(j=>j.type==='unfollow');assert.deepEqual(job.params,{protectMutual:true,scan:later,alts:true});
   assert.throws(()=>queue.create({account:'a',type:'scan',params:{...params,autoUnfollow:'yes'}}),/参数无效/);
 });
 
@@ -438,7 +438,7 @@ test('升级重查时，还没执行的取关移出这些人；导入过取关�
 
 test('迎合女性：与性别对立分开，途中勾上立即用已有资料判断',async t=>{
   const db=openDb(':memory:');t.after(()=>db.close());
-  const recent_posts=[1,2].map(i=>({aweme_id:String(i),title:'练背 #女性力量',created_at:1}));
+  const recent_posts=[1,2,3].map(i=>({aweme_id:String(i),title:'女孩子就该被宠爱',created_at:1}));
   const of=(u,c)=>match({recent_posts,...u},{conditions:c,now:9});
   assert.deepEqual(of({signature:'健身'},['bio','flattery']),['迎合女性言论']);
   assert.deepEqual(of({signature:'男的勿扰'},['bio','flattery']),['性别对立言论']);

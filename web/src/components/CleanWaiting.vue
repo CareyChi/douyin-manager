@@ -42,6 +42,7 @@ const joiner = computed(() => (props.job.params.mode === 'all' ? '同时满足' 
     </ul>
     <div class="options">
       <UiSwitch :disabled="changing" :model-value="Boolean(job.params.autoUnfollow)" @update:model-value="$emit('change', { autoUnfollow: $event })">扫描完直接取关</UiSwitch>
+      <UiSwitch :disabled="changing" :model-value="job.params.alts !== false" @update:model-value="$emit('change', { alts: $event })">同步取关小号</UiSwitch>
       <UiSwitch :disabled="changing" :model-value="Boolean(job.params.uncollect)" @update:model-value="$emit('change', { uncollect: $event })">同时取消收藏作品</UiSwitch>
     </div>
     <div class="controls">

@@ -2,7 +2,7 @@
 
 import { computed, reactive, ref, shallowRef, watch } from 'vue';
 import { api, on, onUsersRead, tick } from './api.js';
-import { itemId, JOB_LABELS } from './format.js';
+import { itemId, jobLabel } from './format.js';
 
 // ---- 轻提示 ----
 
@@ -355,7 +355,7 @@ function upsertJob(patch, version, live = false) {
   const job = { ...before, ...patch };
   jobMap.set(job.id, job);
   if (live) grow(before, job);
-  const label = JOB_LABELS[job.type] ?? job.type;
+  const label = jobLabel(job);
   // 后端遇验证码、未登录、限流时带说明暂停
   if (before?.status === 'running' && job.status === 'paused' && job.message && job.message !== '已暂停') {
     toast(`${label}已暂停：${job.message}`, { type: 'error' });

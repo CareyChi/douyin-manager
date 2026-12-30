@@ -34,6 +34,8 @@ const props = defineProps({
   conditions: { type: Array, required: true },
   /** 扫描参数，用来显示阈值 */
   params: Object,
+  /** 会一并取关的小号：Map(sec_uid → 小号)；没打开时为空 */
+  altsOn: Map,
 });
 const emit = defineEmits(['update:filter', 'whitelist', 'hover', 'retry']);
 
@@ -234,6 +236,7 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
                   <dd v-else>{{ evidenceText(e) }}</dd>
                 </div>
               </dl>
+              <p v-if="altsOn?.get(u.sec_uid)?.length" class="bio">小号：<template v-for="(a, i) in altsOn.get(u.sec_uid)" :key="a.sec_uid"><template v-if="i">、</template><button type="button" class="opens alt" @click.stop="open(a, $event, [])">{{ a.nickname }}</button></template>（同步取关）</p>
               <p v-if="u.signature && !quotesSignature(u)" class="bio ellipsis" :title="u.signature">简介：{{ u.signature }}</p>
             </div>
             <button v-if="!history" type="button" class="white" :aria-label="`把 ${u.nickname} 加入白名单`" title="加入白名单" @click.stop="emit('whitelist', [u.sec_uid])">
@@ -389,6 +392,11 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
   min-width: 0;
 }
 /* 荧光底上的命中词改用下划线 */
+.alt {
+  display: inline;
+  color: var(--text);
+  font-weight: 700;
+}
 .picked .name :deep(.hit)::before {
   inset: auto 0 0;
   height: 2px;

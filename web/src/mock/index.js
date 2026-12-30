@@ -2,7 +2,7 @@
 // 只由 main.js 在 DEV 且 VITE_MOCK=1 时动态载入。
 // 地址栏加 ?mock=empty | error | login | captcha | noaccount | slow | closed 查看各种状态。
 
-import { flatter, judge, wordFinder } from '../../../server/stance.js';
+import { flatter, judge, temper, wordFinder } from '../../../server/stance.js';
 import { demoHistory, mockHistory } from './history.js';
 import { DAY, makeItems, makeUsers, mockAvatar, mockCover, random, userTitles } from './data.js';
 
@@ -114,6 +114,7 @@ class MockEventSource {
 const REASONS = {
   bio: ['性别对立言论', (u, p, rules) => stanceOf(u, p, rules).hit],
   flattery: ['迎合女性言论', (u, p, rules) => !stanceOf(u, p, rules).hit && flatter({ nickname: u.nickname, signature: u.signature }).hit],
+  temper: ['简介臭脾气', (u) => temper(u.signature).hit],
   zero: ['没有发布过作品', (u) => u.aweme_count === 0],
   inactive: ['长期未更新', (u, p) => !u.canceled && !u.banned && u.aweme_count !== 0 && u.last_post_at && now - u.last_post_at > (p.days ?? 90) * DAY],
   muted: ['疑似被禁言', (u) => u.muted],
@@ -145,6 +146,7 @@ function evidenceOf(user, params, code, rules) {
     return { ...base, quotes };
   }
   if (code === 'flattery') return { ...base, quotes: flatter({ nickname: user.nickname, signature: user.signature }).quotes };
+  if (code === 'temper') return { ...base, quotes: [{ source: 'signature', text: user.signature, matched: temper(user.signature).matched }] };
   if (code === 'keyword') {
     const quotes = ['nickname', 'signature']
       .map((source) => ({ source, text: user[source], matched: [...new Set(rules.custom(user[source]))] }))

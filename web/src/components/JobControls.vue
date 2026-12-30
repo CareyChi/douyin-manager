@@ -5,7 +5,7 @@ import { RouterLink } from 'vue-router';
 import { Link2, Pause, Play, RotateCcw, TimerOff, X } from '@lucide/vue';
 import UiButton from './UiButton.vue';
 import { accounts, confirm, connectAccount, jobAction, retryJob } from '../stores.js';
-import { JOB_LABELS } from '../format.js';
+import { jobLabel } from '../format.js';
 import { ACTIVE, canRetry, isCooling, isJobConnected, pauseReason } from './jobUtils.js';
 
 const props = defineProps({
@@ -31,7 +31,7 @@ const reconnect = () => act('reconnect', () => connectAccount(props.job.account_
 async function cancel() {
   const left = props.job.total - props.job.done - props.job.failed;
   const ok = await confirm({
-    title: `取消${JOB_LABELS[props.job.type] ?? '任务'}`,
+    title: `取消${jobLabel(props.job)}`,
     message: left > 0 ? `剩余 ${left} 项将不再执行` : '',
     confirmText: '取消任务',
     danger: true,
