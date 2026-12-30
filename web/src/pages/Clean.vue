@@ -308,13 +308,13 @@ onBeforeUnmount(() => (review.active = false));
 // ---- 选条件 ----
 
 // 只在整条词语提交或名单变化后计算。匹配在 Worker 运行，旧任务随输入/账号/页面变化终止。
-const previewHits = shallowRef({ bio: new Set(), keyword: new Set() });
+const previewHits = shallowRef({ bio: new Set(), flattery: new Set(), keyword: new Set() });
 const previewPending = ref(false);
 const previewError = ref('');
 watch(
   [stage, loaded, words, () => draft.value.customKeywords, () => draft.value.sensitivity],
   ([at, users, extra, custom, sensitivity], _, cleanup) => {
-    previewHits.value = { bio: new Set(), keyword: new Set() };
+    previewHits.value = { bio: new Set(), flattery: new Set(), keyword: new Set() };
     previewPending.value = false;
     previewError.value = '';
     if (at !== 'setup' || !users.length) return;
@@ -324,7 +324,7 @@ watch(
     previewPending.value = true;
     worker.onmessage = ({ data }) => {
       if (!active) return;
-      previewHits.value = { bio: new Set(data.bio), keyword: new Set(data.keyword) };
+      previewHits.value = { bio: new Set(data.bio), flattery: new Set(data.flattery), keyword: new Set(data.keyword) };
       previewPending.value = false;
       worker.terminate();
     };
@@ -342,7 +342,7 @@ watch(
   },
   { immediate: true },
 );
-const preview = computed(() => previewer({ days: draft.value.days, minFollowers: draft.value.minFollowers, bioHits: previewHits.value.bio, keywordHits: previewHits.value.keyword }));
+const preview = computed(() => previewer({ days: draft.value.days, minFollowers: draft.value.minFollowers, bioHits: previewHits.value.bio, flatteryHits: previewHits.value.flattery, keywordHits: previewHits.value.keyword }));
 const codes = computed(() => new Map(people.value.map((u) => [u.sec_uid, preview.value(u)])));
 const isProtected = (u) => u.whitelisted || (draft.value.protectMutual && u.mutual);
 const counts = computed(() => {

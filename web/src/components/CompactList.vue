@@ -4,7 +4,7 @@ import { Check } from '@lucide/vue';
 import HighlightText from './HighlightText.vue';
 import LoadMore from './LoadMore.vue';
 import UiImage from './UiImage.vue';
-import { openUser, selection } from '../stores.js';
+import { openByName, openUser, selection } from '../stores.js';
 import { formatAgo, formatDate, formatShort, itemId } from '../format.js';
 import { keepSelection, useLeavePin } from '../motion.js';
 
@@ -62,7 +62,7 @@ function toggle(item, event) {
         </button>
         <span v-else class="thumb"><UiImage :src="item.cover" :alt="item.title || '作品'" /></span>
         <span class="who">
-          <span class="name ellipsis">{{ isUser ? item.nickname : item.title || '无标题' }}</span>
+          <span class="name ellipsis" :class="{ opens: isUser }" @click="isUser && openByName($event, (e) => openUser(item, { list: items, from: e.currentTarget }))">{{ isUser ? item.nickname : item.title || '无标题' }}</span>
           <HighlightText class="aux ellipsis" :text="(isUser ? item.signature : item.author_name) ?? ''" :terms="termsOf(item)" />
         </span>
         <span v-for="c in cols" :key="c.key" class="cell ellipsis" :class="c.align">

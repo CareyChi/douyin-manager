@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue';
 import LoadMore from './LoadMore.vue';
 import UiImage from './UiImage.vue';
-import { accounts, isWhitelisted, openUser, selection } from '../stores.js';
+import { accounts, isWhitelisted, openByName, openUser, selection } from '../stores.js';
 import { formatAgo, recencyOf } from '../format.js';
 import { keepSelection, useLeavePin } from '../motion.js';
 
@@ -61,7 +61,7 @@ const picked = (u) => props.selectable && selection.has(u.sec_uid);
             :title="u.nickname"
             @click="selectable && selection.click(ordered, u, $event)"
           >
-            <span class="name ellipsis">{{ u.nickname }}</span>
+            <span class="name ellipsis opens" @click="openByName($event, (e) => open(u, e))">{{ u.nickname }}</span>
             <span class="aux ellipsis">{{ meta(u) || ' ' }}</span>
           </component>
         </li>
@@ -136,6 +136,7 @@ button.body:hover:not(.is-on) {
   background: var(--hover);
 }
 .name {
+  align-self: center;
   font-weight: 600;
 }
 </style>

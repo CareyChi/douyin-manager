@@ -145,13 +145,21 @@ export async function pickAll() {
 
 export const detail = reactive({ user: null, list: [], from: null, account: null, readOnly: false });
 
-/** 在任何出现用户的地方调用。from 为被点击的头像元素，list 供上下键切换，account 为详情所属账号。 */
+/** 在任何出现用户的地方调用。from 为被点击的头像或昵称，list 供上下键切换，account 为详情所属账号。 */
 export function openUser(user, { list = [], from = null, account = accounts.currentId, readOnly = false } = {}) {
   detail.readOnly = readOnly;
   detail.account = account;
-  detail.from = from;
+  // 过渡动画从头像出发：点的是昵称时找同一条里的头像
+  detail.from = from?.closest('[data-avatar]') ?? from?.closest('li, [role=listitem]')?.querySelector('[data-avatar]') ?? from;
   detail.list = list;
   detail.user = user;
+}
+
+/** 点击昵称打开详情；按住 Shift、Ctrl 时仍是选择，交给外层 */
+export function openByName(event, open) {
+  if (event.shiftKey || event.ctrlKey || event.metaKey) return;
+  event.stopPropagation();
+  open(event);
 }
 
 export function closeUser() {

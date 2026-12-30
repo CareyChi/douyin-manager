@@ -292,7 +292,7 @@ const setPath = (event) => {
                   <button type="button" class="face" :data-avatar="u.sec_uid" :aria-label="`查看 ${nameOf(u)}`" @click="openUser(u, { list: shownKept, from: $event.currentTarget })">
                     <UiImage :src="u.avatar" :alt="nameOf(u)" round />
                   </button>
-                  <span class="name ellipsis" :title="nameOf(u)">{{ nameOf(u) }}</span>
+                  <span class="name ellipsis opens" :title="nameOf(u)" @click="openUser(u, { list: shownKept, from: $event.currentTarget })">{{ nameOf(u) }}</span>
                   <UiButton variant="ghost" size="sm" :icon="X" :label="`把 ${nameOf(u)} 移出白名单`" :loading="releasing.has(`${accounts.currentId} ${u.sec_uid}`)" @click="release(u)" />
                 </li>
               </TransitionGroup>

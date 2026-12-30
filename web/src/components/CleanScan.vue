@@ -93,7 +93,7 @@ const resumeIn = computed(() => {
     </div>
 
     <div class="options">
-      <UiSwitch :disabled="changing" :model-value="Boolean(job.params.autoUnfollow)" @update:model-value="$emit('change', { autoUnfollow: $event })">扫描完直接取关<span class="aux">（不审核）</span></UiSwitch>
+      <UiSwitch :disabled="changing" :model-value="Boolean(job.params.autoUnfollow)" @update:model-value="$emit('change', { autoUnfollow: $event })">扫描完直接取关</UiSwitch>
       <UiSwitch :disabled="changing" :model-value="Boolean(job.params.uncollect)" @update:model-value="$emit('change', { uncollect: $event })">取关后取消收藏他们的作品</UiSwitch>
     </div>
 
@@ -103,7 +103,7 @@ const resumeIn = computed(() => {
           <UiImage :src="u.avatar" :alt="u.nickname" round />
         </button>
         <span class="who">
-          <strong class="ellipsis">{{ u.nickname }}</strong>
+          <strong class="ellipsis opens" @click="openUser(u, { list: hits, from: $event.currentTarget })">{{ u.nickname }}</strong>
           <span class="aux ellipsis">{{ u.evidence.map(evidenceLabel).join(' · ') }}</span>
         </span>
       </li>

@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import { getUser, listWorks } from './douyin.js';
-import { judge, wordFinder } from './stance.js';
+import { flatter, judge, wordFinder } from './stance.js';
 import { syncing } from './uncollect.js';
 import { checkReadOwner, statusEvidence, statusFields, syncFollowing } from './sync.js';
 
 const DAY = 86400;
 const labels = {
-  bio: '性别对立言论', zero: '没有发布过作品', inactive: '长期未更新', muted: '疑似被禁言',
+  bio: '性别对立言论', flattery: '迎合女性言论', zero: '没有发布过作品', inactive: '长期未更新', muted: '疑似被禁言',
   canceled: '账号已注销', banned: '账号被封禁', notFollowingBack: '没有回关我', private: '私密账号',
   business: '企业或营销号', lowFollowers: '粉丝数低于阈值', keyword: '命中自定义关键词',
 };
@@ -46,14 +46,18 @@ function compile(p, settingsWords = []) {
 const titled = u => [...new Map((u.recent_posts??[]).filter(p=>p.title).map(p=>[p.aweme_id,p])).values()];
 // 文字判断较慢（每人几毫秒），同一规则下同样的文字只算一次。
 let judged={key:null,results:new Map()};
-function stanceOf(u, rules) {
+function textOf(u, rules) {
   const text={nickname:u.nickname,signature:u.signature,titles:rules.stance.scanPosts?titled(u).map(p=>p.title):[]};
   if(judged.key!==rules.stance.key||judged.results.size>50000) judged={key:rules.stance.key,results:new Map()};
   const key=createHash('sha1').update(JSON.stringify(text)).digest('base64');
-  if(!judged.results.has(key)) judged.results.set(key,judge(text,rules.stance));
+  if(!judged.results.has(key)) judged.results.set(key,{text});
   return judged.results.get(key);
 }
+const stanceOf=(u,rules)=>{const t=textOf(u,rules);return t.stance??=judge(t.text,rules.stance);};
+const praiseOf=(u,rules)=>{const t=textOf(u,rules);return t.praise??=flatter(t.text);};
 
+// 依据里的标题换成带作品号和时间的引用。
+const cite = (u, quotes) => quotes.map(({index,...q})=>index==null?q:{...q,aweme_id:titled(u)[index].aweme_id,created_at:titled(u)[index].created_at});
 const quote = (source, text, find) => {
   const matched=[...new Set(find(text))];
   return matched.length?[{source,text,matched}]:[];
@@ -68,7 +72,13 @@ function evaluate(u, rules, now, bio) {
       case 'bio': {
         if(bio!==undefined){if(bio)hit=bio;break;}
         const found=stanceOf(u, rules); if(!found.hit)break;
-        hit={quotes:found.quotes.map(({index,...q})=>index==null?q:{...q,aweme_id:titled(u)[index].aweme_id,created_at:titled(u)[index].created_at})};break;
+        hit={quotes:cite(u,found.quotes)};break;
+      }
+      // 只夸捧、不对立才算；有性别对立言论的归“性别对立”。
+      case 'flattery': {
+        const found=praiseOf(u,rules);
+        if(found.hit&&!(bio!==undefined?bio:stanceOf(u,rules).hit)) hit={quotes:cite(u,found.quotes)};
+        break;
       }
       case 'zero': if(u.aweme_count===0)hit={aweme_count:0}; break;
       case 'inactive':
@@ -131,7 +141,7 @@ function assess(db,sec_uid,edge,rules,now,since) {
     (edge.works_rev===WORKS_REV||timestamp(edge.visible_post_at)&&now-edge.visible_post_at<=rules.days*DAY);
   if(!worksFresh)user.recent_posts=[];
   // 昵称和简介已能判断时不再读作品。
-  const needsWorks=()=>enabled.has('inactive')||enabled.has('bio')&&rules.stance.scanPosts&&!stanceOf({...user,recent_posts:[]},rules).hit;
+  const needsWorks=()=>enabled.has('inactive')||(enabled.has('bio')||enabled.has('flattery'))&&rules.stance.scanPosts&&!stanceOf({...user,recent_posts:[]},rules).hit;
   // 须同时满足时，关注列表已能排除的人不用再请求。
   const excluded=rules.mode==='all'&&listFresh&&ruledOut(user,rules);
   // 只为确认有没有作品而读资料时先看作品：看得到作品就不必再读资料。
@@ -206,35 +216,66 @@ function settle(k,user,config,now,bio){
     user:{sec_uid:k,uid:user.uid??null,mutual:user.mutual??null,nickname:user.nickname,avatar:user.avatar,signature:user.signature,last_post_at:user.last_post_at},reasons,evidence}};
 }
 // 旧版读作品会漏，“长期未更新”的命中不可信：没结束的扫描放回待查，已结束的改为未能判断，由用户点“重新检查”。
+const ACTED=`NOT EXISTS(SELECT 1 FROM jobs j JOIN job_items u ON u.job_id=j.id WHERE j.type='unfollow' AND u.target_id=job_items.target_id AND u.status='done' AND json_extract(j.params,'$.scan')=job_items.job_id)
+      AND NOT EXISTS(SELECT 1 FROM cleanup_outcomes o WHERE o.cleanup_id=job_items.job_id AND o.sec_uid=job_items.target_id)`;
+const recount=(db,id)=>db.raw.prepare(`UPDATE jobs SET total=(SELECT COUNT(*) FROM job_items WHERE job_id=jobs.id),done=(SELECT COUNT(*) FROM job_items WHERE job_id=jobs.id AND status IN ('done','skipped')),
+  failed=(SELECT COUNT(*) FROM job_items WHERE job_id=jobs.id AND status='failed') WHERE id=?`).run(id);
+// 把不再可信的人移出这次扫描已经建好、还没执行的取关。
+function dropTargets(db,scan,people,message){
+  if(!people.size) return;
+  for(const u of db.raw.prepare("SELECT id,targets,prepared,status FROM jobs WHERE type='unfollow' AND json_extract(params,'$.scan')=?").all(scan)){
+    const skip=db.raw.prepare("UPDATE job_items SET status='skipped',message=? WHERE job_id=? AND target_id=? AND status IN ('pending','failed') AND COALESCE(message,'') NOT LIKE '执行结果未知%'");
+    for(const k of people) skip.run(message,u.id,k);
+    if(u.prepared) recount(db,u.id);
+    else{
+      const targets=JSON.parse(u.targets).filter(k=>!people.has(k));
+      db.raw.prepare('UPDATE jobs SET targets=? WHERE id=?').run(JSON.stringify(targets),u.id);
+      if(!targets.length&&['queued','paused'].includes(u.status)) db.raw.prepare("UPDATE jobs SET status='canceled',message=? WHERE id=?").run(message,u.id);
+    }
+  }
+}
 export function recheckOldWorks(db){
   if(db.raw.prepare('PRAGMA user_version').get().user_version>=1) return;
   db.tx(()=>{
     const old=`status='done' AND json_extract(snapshot,'$.status')='hit' AND EXISTS(SELECT 1 FROM json_each(snapshot,'$.evidence') e WHERE json_extract(e.value,'$.code')='inactive')
-      AND NOT EXISTS(SELECT 1 FROM jobs j JOIN job_items u ON u.job_id=j.id WHERE j.type='unfollow' AND u.target_id=job_items.target_id AND u.status='done' AND json_extract(j.params,'$.scan')=job_items.job_id)
-      AND NOT EXISTS(SELECT 1 FROM cleanup_outcomes o WHERE o.cleanup_id=job_items.job_id AND o.sec_uid=job_items.target_id)`;
-    const count=id=>db.raw.prepare(`UPDATE jobs SET total=(SELECT COUNT(*) FROM job_items WHERE job_id=jobs.id),done=(SELECT COUNT(*) FROM job_items WHERE job_id=jobs.id AND status IN ('done','skipped')),
-      failed=(SELECT COUNT(*) FROM job_items WHERE job_id=jobs.id AND status='failed') WHERE id=?`).run(id);
+      AND ${ACTED}`;
     for(const {id,status} of db.raw.prepare("SELECT id,status FROM jobs WHERE type='scan'").all()){
       const ended=['done','failed','canceled'].includes(status);
       // 已经建好、还没执行的取关先移出这些人。
       const doubtful=new Set(db.raw.prepare(`SELECT target_id FROM job_items WHERE job_id=? AND ${old}`).all(id).map(r=>r.target_id));
-      if(doubtful.size) for(const u of db.raw.prepare("SELECT id,targets,prepared,status FROM jobs WHERE type='unfollow' AND json_extract(params,'$.scan')=?").all(id)){
-        const skip=db.raw.prepare("UPDATE job_items SET status='skipped',message='旧版本漏读了作品，请重新检查' WHERE job_id=? AND target_id=? AND status IN ('pending','failed') AND COALESCE(message,'') NOT LIKE '执行结果未知%'");
-        for(const k of doubtful) skip.run(u.id,k);
-        if(u.prepared) count(u.id);
-        else{
-          const targets=JSON.parse(u.targets).filter(k=>!doubtful.has(k));
-          db.raw.prepare('UPDATE jobs SET targets=? WHERE id=?').run(JSON.stringify(targets),u.id);
-          if(!targets.length&&['queued','paused'].includes(u.status)) db.raw.prepare("UPDATE jobs SET status='canceled',message='旧版本漏读了作品，请重新检查' WHERE id=?").run(u.id);
-        }
-      }
+      dropTargets(db,id,doubtful,'旧版本漏读了作品，请重新检查');
       const {changes}=ended
         ? db.raw.prepare(`UPDATE job_items SET status='failed',message='未能判断：旧版本漏读了作品，请重新检查',snapshot=json_object('status','unknown','sec_uid',target_id,'reasons',json('[]')) WHERE job_id=? AND ${old}`).run(id)
         : db.raw.prepare(`UPDATE job_items SET status='pending',message=NULL,done_at=NULL,snapshot=NULL WHERE job_id=? AND (status='failed' OR ${old})`).run(id);
-      if(changes) count(id);
+      if(changes) recount(db,id);
       if(changes&&status==='done') db.raw.prepare("UPDATE jobs SET status='failed' WHERE id=?").run(id);
     }
     db.raw.exec('PRAGMA user_version=1');
+  });
+}
+// 性别对立的识别改过后，用依据里的原文重新判断已有的命中，不联网；不再成立的去掉。
+export function recheckOldStance(db){
+  if(db.raw.prepare('PRAGMA user_version').get().user_version>=2) return;
+  db.tx(()=>{
+    const put=db.raw.prepare('UPDATE job_items SET snapshot=? WHERE job_id=? AND target_id=?');
+    for(const {id,params} of db.raw.prepare("SELECT id,params FROM jobs WHERE type='scan'").all()){
+      const p=JSON.parse(params), cleared=new Set();
+      if(!p.conditions?.includes('bio')) continue;
+      const {stance}=compile(p,db.settings.get('keywords')??[]);
+      for(const {target_id:k,snapshot} of db.raw.prepare(`SELECT target_id,snapshot FROM job_items WHERE job_id=? AND status='done' AND json_extract(snapshot,'$.status')='hit' AND ${ACTED}`).all(id)){
+        const s=JSON.parse(snapshot), bio=s.evidence?.find(e=>e.code==='bio');
+        if(!bio?.quotes) continue;
+        const of=source=>bio.quotes.filter(q=>q.source===source), posts=of('post');
+        const found=judge({nickname:of('nickname')[0]?.text,signature:of('signature')[0]?.text,titles:posts.map(q=>q.text)},stance);
+        if(found.hit) bio.quotes=found.quotes.map(({index,...q})=>index==null?q:{...posts[index],...q});
+        else s.evidence=p.mode==='all'?[]:s.evidence.filter(e=>e!==bio);
+        s.reasons=s.evidence.map(e=>e.reason);
+        if(!s.evidence.length){s.status='clear';cleared.add(k);}
+        put.run(JSON.stringify(s),id,k);
+      }
+      dropTargets(db,id,cleared,'重新判断后不再符合清理条件');
+    }
+    db.raw.exec('PRAGMA user_version=2');
   });
 }
 
@@ -252,12 +293,15 @@ async function prepareRules(db,id,patch) {
   const job=db.raw.prepare("SELECT account_id,created_at,params FROM jobs WHERE id=? AND type='scan'").get(id);
   if(!job) return;
   const before=JSON.parse(job.params), after={...before,...patch};
-  if(!Array.isArray(after.conditions)||!after.conditions.includes('bio')||sameBio(before,after)) return;
+  if(!Array.isArray(after.conditions)) return;
+  const praise=after.conditions.includes('flattery')&&!before.conditions.includes('flattery'), stance=['bio','flattery'].some(k=>after.conditions.includes(k))&&!sameBio(before,after);
+  if(!praise&&!stance) return;
   const config=compile(after), now=Math.floor(Date.now()/1000);
   let at=performance.now();
   for(const {target_id:k} of db.raw.prepare(FINISHED).all(id)){
     const edge=db.user_rel.get(job.account_id,'following',k), user=edge&&assess(db,k,edge,config,now,job.created_at).local();
-    if(user) stanceOf(user,config);
+    if(user&&stance) stanceOf(user,config);
+    if(user&&praise) praiseOf(user,config);
     if(performance.now()-at>40){await new Promise(r=>setImmediate(r));at=performance.now();}
   }
 }

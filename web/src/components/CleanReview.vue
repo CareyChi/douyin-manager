@@ -6,8 +6,8 @@ import HighlightText from './HighlightText.vue';
 import LoadMore from './LoadMore.vue';
 import UiButton from './UiButton.vue';
 import UiImage from './UiImage.vue';
-import { CONDITIONS, conditionColor, conditionLabel, evidenceLabel } from './cleanState.js';
-import { openUser, selection } from '../stores.js';
+import { conditionColor, conditionLabel, CONDITIONS, evidenceLabel, evidenceText, excerpt, LONG, SOURCES } from './cleanState.js';
+import { openByName, openUser, selection } from '../stores.js';
 import { formatAgo, formatDate, formatNumber } from '../format.js';
 import { keepSelection, useLeavePin } from '../motion.js';
 
@@ -92,8 +92,6 @@ const pin = useLeavePin(visible, root);
 
 // ---- 依据 ----
 
-const SOURCES = { nickname: '昵称', signature: '简介', post: '作品标题' };
-const LONG = 60;
 const opened = ref(new Set());
 function toggle(key) {
   const next = new Set(opened.value);
@@ -104,26 +102,6 @@ watch(
   () => props.hits.length > 0,
   () => (opened.value = new Set()),
 );
-
-/** 折叠时只留各个命中片段前后的文字，保证它们看得见 */
-function excerpt(text, matched, pad = 12) {
-  const lower = text.toLowerCase();
-  const found = matched
-    .map((word) => [lower.indexOf(word.toLowerCase()), word.length])
-    .filter(([at]) => at >= 0)
-    .sort((a, b) => a[0] - b[0]);
-  if (!found.length) return `${text.slice(0, LONG)}…`;
-  const windows = [];
-  for (const [at, length] of found) {
-    const from = Math.max(0, at - pad);
-    const to = Math.min(text.length, at + length + pad);
-    const last = windows.at(-1);
-    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
-    else windows.push([from, to]);
-  }
-  const result = `${windows[0][0] ? '…' : ''}${windows.map(([from, to]) => text.slice(from, to)).join('…')}${windows.at(-1)[1] < text.length ? '…' : ''}`;
-  return result.length > LONG && pad > 4 ? excerpt(text, matched, 4) : result;
-}
 
 /** 一条依据里要引用的原文，条数由后端给足 */
 function quotesOf(u, e) {
@@ -195,7 +173,7 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
             <button v-else type="button" class="face" :data-avatar="u.sec_uid" :aria-label="`查看 ${u.nickname}`" @click="open(u, $event, unknown)">
               <UiImage :src="u.avatar" :alt="u.nickname" round />
             </button>
-            <strong class="ellipsis">{{ u.nickname }}</strong>
+            <strong class="ellipsis" :class="{ opens: !external }" @click="open(u, $event, unknown)">{{ u.nickname }}</strong>
             <span class="aux ellipsis">{{ u.message }}</span>
           </li>
         </ul>
@@ -225,7 +203,7 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
                   <UiImage :src="u.avatar" :alt="u.nickname" round />
                 </button>
                 <span class="name">
-                  <strong class="ellipsis" :title="u.nickname"><HighlightText :text="u.nickname" :terms="nameTerms(u)" /></strong>
+                  <strong class="ellipsis" :class="{ opens: !external }" :title="u.nickname" @click="!external && openByName($event, (e) => open(u, e))"><HighlightText :text="u.nickname" :terms="nameTerms(u)" /></strong>
                   <span class="aux ellipsis">{{ u.last_post_at ? `${formatAgo(u.last_post_at)}更新` : u.mutual ? '互相关注' : ' ' }}</span>
                 </span>
               </div>
@@ -253,10 +231,7 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
                       <span>最后一个作品：{{ formatDate(e.last_post.created_at) }}（{{ formatNumber(e.days) }} 天前）<template v-if="e.last_post.aweme_id">《{{ e.last_post.title || '无标题' }}》</template></span>
                     </component>
                   </dd>
-                  <dd v-else-if="e.code === 'zero'">作品 {{ e.aweme_count }} 个</dd>
-                  <dd v-else-if="e.code === 'lowFollowers'">粉丝 {{ formatNumber(e.follower_count) }}，低于 {{ formatNumber(e.threshold) }}</dd>
-                  <dd v-else-if="e.code === 'business'">{{ [e.verify && `认证：${e.verify}`, e.commerce && '开通了橱窗'].filter(Boolean).join('，') }}</dd>
-                  <dd v-else>{{ e.detail }}</dd>
+                  <dd v-else>{{ evidenceText(e) }}</dd>
                 </div>
               </dl>
               <p v-if="u.signature && !quotesSignature(u)" class="bio ellipsis" :title="u.signature">简介：{{ u.signature }}</p>

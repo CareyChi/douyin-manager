@@ -4,7 +4,7 @@ import { computed, ref } from 'vue';
 import { ArrowLeftRight, Lock, ShieldCheck } from '@lucide/vue';
 import LoadMore from './LoadMore.vue';
 import UiImage from './UiImage.vue';
-import { accounts, isWhitelisted, openUser, selection } from '../stores.js';
+import { accounts, isWhitelisted, openByName, openUser, selection } from '../stores.js';
 import { keepSelection, useLeavePin } from '../motion.js';
 import { SEGMENTS, STATUS_LABELS, segmentOf, statusesOf } from './people.js';
 
@@ -53,7 +53,7 @@ const describe = (u) => [u.nickname, ...statusesOf(u).map((key) => STATUS_LABELS
             <span v-if="gone(u)" class="stamp" aria-hidden="true">{{ STATUS_LABELS[gone(u)] }}</span>
           </span>
           <button type="button" class="body swipe" :class="{ 'is-on': selection.has(u.sec_uid) }" :aria-pressed="selection.has(u.sec_uid)" :aria-label="`选择 ${describe(u)}`" :title="u.nickname" @click="selection.click(ordered, u, $event)">
-            <span class="name ellipsis">{{ u.nickname }}</span>
+            <span class="name ellipsis opens" @click="openByName($event, (e) => open(u, e))">{{ u.nickname }}</span>
             <span class="aux ellipsis">{{ meta(u) }}</span>
           </button>
         </li>
@@ -195,6 +195,7 @@ h2::after {
   background: var(--hover);
 }
 .name {
+  align-self: center;
   font-weight: 600;
 }
 </style>

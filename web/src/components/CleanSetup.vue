@@ -41,6 +41,7 @@ const uncollect = defineModel('uncollect', { type: Boolean });
 /** 句子由文字与参数拼成 */
 const ROWS = [
   { key: 'bio', parts: ['有性别对立或排斥男性的言论'] },
+  { key: 'flattery', parts: ['夸捧、迎合女性的言论'] },
   { key: 'zero', parts: ['一条作品都没发过'] },
   { key: 'inactive', parts: ['超过', { param: 'days', label: '未更新天数' }, '天没有更新'] },
   { key: 'muted', parts: ['账号被禁言'], tag: '疑似' },
@@ -156,7 +157,7 @@ const partial = computed(() => props.draft.conditions.some(atLeast));
           </div>
           <span class="count" :title="`本地资料中${atLeast(row.key) ? '至少' : ''}符合 ${counts[row.key]} 人`">
             <i v-if="has(row.key)" class="tint" :style="{ background: conditionColor(row.key) }" aria-hidden="true" />
-            <span v-if="atLeast(row.key)" class="least">至少</span>{{ previewPending && ['bio', 'keyword'].includes(row.key) ? '…' : formatNumber(counts[row.key]) }}
+            <span v-if="atLeast(row.key)" class="least">至少</span>{{ previewPending && ['bio', 'flattery', 'keyword'].includes(row.key) ? '…' : formatNumber(counts[row.key]) }}
           </span>
         </div>
 
@@ -192,7 +193,7 @@ const partial = computed(() => props.draft.conditions.some(atLeast));
         <span class="count">{{ formatNumber(mutualCount) }}</span>
       </div>
       <div v-if="!revising" class="line">
-        <UiSwitch v-model="direct">扫描完直接取关<span class="aux">（不审核）</span></UiSwitch>
+        <UiSwitch v-model="direct">扫描完直接取关</UiSwitch>
       </div>
       <div v-if="!revising" class="line">
         <UiSwitch v-model="uncollect">取关后取消收藏他们的作品</UiSwitch>

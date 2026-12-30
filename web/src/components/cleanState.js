@@ -1,7 +1,7 @@
 // 清理关注页与用户详情共用的状态与纯逻辑。
 import { reactive } from 'vue';
 import { api } from '../api.js';
-import { formatNumber } from '../format.js';
+import { formatDate, formatNumber } from '../format.js';
 import { startJob } from '../stores.js';
 
 const DAY = 86400;
@@ -9,6 +9,7 @@ const DAY = 86400;
 /** 命中原因文字与后端扫描结果一致；short 用于筛选和标签 */
 export const CONDITIONS = {
   bio: { reason: '性别对立言论', short: '性别对立' },
+  flattery: { reason: '迎合女性言论', short: '迎合女性' },
   zero: { reason: '没有发布过作品', short: '没发过作品' },
   inactive: { reason: '长期未更新', short: '长期未更新' },
   muted: { reason: '疑似被禁言', short: '疑似禁言' },
@@ -51,6 +52,36 @@ export function tally(codeLists, conditions) {
 /** 条件名称；粉丝少的带上阈值 */
 export const conditionLabel = (key, params) => (key === 'lowFollowers' && params?.minFollowers != null ? `粉丝少于${params.minFollowers}` : CONDITIONS[key].short);
 export const evidenceLabel = (e) => conditionLabel(e.code, { minFollowers: e.threshold });
+export const SOURCES = { nickname: '昵称', signature: '简介', post: '作品标题' };
+/** 不引用原文的依据，用一句话说明 */
+export function evidenceText(e) {
+  if (e.code === 'zero') return `作品 ${e.aweme_count} 个`;
+  if (e.code === 'lowFollowers') return `粉丝 ${formatNumber(e.follower_count)}，低于 ${formatNumber(e.threshold)}`;
+  if (e.code === 'business') return [e.verify && `认证：${e.verify}`, e.commerce && '开通了橱窗'].filter(Boolean).join('，');
+  if (e.code === 'inactive' && e.last_post) return `最后一个作品：${formatDate(e.last_post.created_at)}（${formatNumber(e.days)} 天前）${e.last_post.aweme_id ? `《${e.last_post.title || '无标题'}》` : ''}`;
+  return e.detail ?? '';
+}
+
+/** 长文字只留各个命中片段前后的部分，保证它们看得见 */
+export const LONG = 60;
+export function excerpt(text, matched, pad = 12) {
+  const lower = text.toLowerCase();
+  const found = matched
+    .map((word) => [lower.indexOf(word.toLowerCase()), word.length])
+    .filter(([at]) => at >= 0)
+    .sort((a, b) => a[0] - b[0]);
+  if (!found.length) return `${text.slice(0, LONG)}…`;
+  const windows = [];
+  for (const [at, length] of found) {
+    const from = Math.max(0, at - pad);
+    const to = Math.min(text.length, at + length + pad);
+    const last = windows.at(-1);
+    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
+    else windows.push([from, to]);
+  }
+  const result = `${windows[0][0] ? '…' : ''}${windows.map(([from, to]) => text.slice(from, to)).join('…')}${windows.at(-1)[1] < text.length ? '…' : ''}`;
+  return result.length > LONG && pad > 4 ? excerpt(text, matched, 4) : result;
+}
 
 /** 选好的条件转成扫描参数，只带用得到的 */
 export function ruleParams({ conditions, mode, days, minFollowers, protectMutual, customKeywords, sensitivity, scanPosts }, words) {
@@ -85,15 +116,16 @@ export function wordListError(words) {
 }
 
 /** 预览只看本地资料；这些条件扫描时还要读资料或作品，预览人数只是下限 */
-export const previewIncomplete = (key, { scanPosts }) => ['zero', 'inactive', 'banned', 'canceled', 'muted'].includes(key) || (key === 'bio' && scanPosts);
+export const previewIncomplete = (key, { scanPosts }) => ['zero', 'inactive', 'banned', 'canceled', 'muted'].includes(key) || (['bio', 'flattery'].includes(key) && scanPosts);
 
 /**
  * 只用本地已有资料判断，供选条件时点亮点阵；正式结果以扫描为准。
  * 耗时的文本匹配由预览线程计算。返回 (user) => 符合的条件键数组
  */
-export function previewer({ days, minFollowers, bioHits, keywordHits }, now = Date.now() / 1000) {
+export function previewer({ days, minFollowers, bioHits, flatteryHits, keywordHits }, now = Date.now() / 1000) {
   const tests = {
     bio: (u) => bioHits.has(u.sec_uid),
+    flattery: (u) => flatteryHits.has(u.sec_uid),
     zero: (u) => u.aweme_count === 0,
     inactive: (u) => u.aweme_count !== 0 && u.last_post_at > 0 && now - u.last_post_at > days * DAY,
     muted: (u) => Boolean(u.muted),
@@ -132,7 +164,7 @@ export function estimateScan(people, { conditions, days, protectMutual, scanPost
     // 只为确认有没有作品时先读作品，看得到作品就不再读资料
     const worksFirst = !['banned', 'canceled', 'muted'].some(has) && !terminal;
     // 缓存里没存过作品的要重读
-    const needsTitles = has('bio') && scanPosts && !bioHits.has(u.sec_uid);
+    const needsTitles = (has('bio') || has('flattery')) && scanPosts && !bioHits.has(u.sec_uid);
     if ((has('inactive') || needsTitles) && !worksKept) {
       // 资料要重读时，读到之前不知道是否已注销、封禁或没有作品
       if (profile && worksFirst && worksKept && u.recent_posts.length) least = most = 0;

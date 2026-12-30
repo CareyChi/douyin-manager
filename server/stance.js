@@ -22,6 +22,8 @@ function restore(raw) {
   for (const ch of text) {
     const from = at;
     at += ch.length;
+    // 🙅‍♂️、🏃‍♂️ 里的 ♂ 只是表情的性别，不指男性。
+    if (ch === '♂' && text[from - 1] === '\u200d') continue;
     if (BAN.test(ch)) chars.push({ c: '禁', from, to: at, ban: true });
     else if (/[\p{L}\p{N}♂]/u.test(ch) && !/[\u{10000}-\u{10ffff}]/u.test(ch.normalize('NFKC'))) for (const c of (VARIANT[ch] ?? ch).normalize('NFKC').toLowerCase()) chars.push({ c: VARIANT[c] ?? c, from, to: at });
     else if (/[\s\p{P}\p{S}\p{L}]/u.test(ch) && chars.length && chars.at(-1).c !== '|') chars.push({ c: '|', from, to: at });
@@ -51,7 +53,7 @@ const MALE = '(?:(?<![渣猛暖型宅帅美前])(?:直|臭|死|狗|老|小|所�
 const ACT = '(?:关注?|扰|打扰|进|入|看|加|私信?|粉|互动|评论?|来|刷|点赞|靠近|接近|碰|沾|联系|聊|撩|凑|围观|留言|搭讪|说话|出现|问|发|点)';
 const NO = '(?:勿|莫|别|禁止?|不要|不许|不准|不得|不能|不可以?|不给|不让|不用|不必|严禁|请勿|谢绝|拒绝?)';
 // 本身就表示驱赶、拒绝的说法
-const AWAY = '(?:勿扰|勿进|勿关|勿来|滚|爬开|爬远|走开|死开|远离|离我远|绕道|绕行|绕路|绕开|止步|免进|退散|退退退|退下|退出|屏蔽|拉黑|黑名单|踢了?|不欢迎|不接待|不收|不加|不回复?|不理|不通过|不互关|不回关|一律删|秒删|抵制|讨厌|反感|厌恶|回避|闭嘴|闭麦|禁入|谢绝|拒绝?|禁(?!欲|忌|毒|止吸)|达咩|no)';
+const AWAY = '(?:勿扰|勿进|勿关|勿来|滚|爬开|爬远|走开|死开|远离|离我远|绕道|绕行|绕路|绕开|止步|免进|退散|退退退|退下|退出|屏蔽|拉黑|黑名单|踢了?|不欢迎|不接待|不收|不加|不回复?|不理|不通过|不互关|不回关|一律删|秒删|抵制|讨厌|反感|厌恶|回避|闭嘴|闭麦|禁入|谢绝|拒绝?|禁(?!欲|忌|毒|食|止吸)|达咩|no)';
 const VILE = '(?:垃圾|恶心|下头|普信|普却|油腻|猥琐|低贱|下贱|犯贱|贱|烂|废物|废柴|愚蠢|蠢|丑陋|丑|臭|该死|去死|死绝|死光|没一个好|没有?好东西|没有?一个好|不是好?东西|不是人|不配|骗子|肮脏|脏|有毒|祸害|癌|蛆|畜生|畜牲|畜|阉|绝种|灭绝|绝后|劣等|劣质|劣根|自恋|巨婴|爹味|恶臭|恶毒|自私|虚伪|没用|无能|不可信|信不过|靠不住|多余|寄生|吸血|管不住|下半身|原罪|基因缺陷|低等|不如狗)';
 const ALL = '(?:都|全|没一个|所有|一切|任何|天下|就是|果然|永远|本质|普遍|这个性别|这种生物|这个物种)';
 const FEMALE = '(?:女(?!装|鞋|包|裤|款|友|朋|儿|婿|主|配|科)(?:的|生|性|孩子?|粉|士|人)?|姐妹|集美|姬美|姐姐)';
@@ -75,7 +77,7 @@ const SIGNALS = [
   [3, '蝻|(?<![中韩美英法德俄泰外全各本我])国男(?!篮|足|排|团|装|孩|生|人|子|士|性)|普信男|下头男|直男癌|屌癌|[吊屌]子(?:都|们)|龟男|恨男|媚男|男(?:人|的)?(?:至|致)死|男(?:人|的)?(?:都|全)(?:该|得|去)?死', 'slur'],
   [2, '婚驴|女奴|驴子?(?:叫|婚)|雌堕|娇妻(?:文学|癌|病)|精神男人|皇汉男|孝男|男宝妈|扶弟|(?<!讨)厌男', 'slur'],
   [1.5, '男凝|凝男|凝视(?:女|我)|服美役|女本位|父权|男权|雄竞|爹味|爹系|有毒的?男|姐姐妹妹站起来|去性缘|性缘脑|不婚不育|反婚|反育|恐婚恐育|冠姓权|随母姓', 'topic'],
-  [1, '雌竞|娇妻|女权|女性主义|女性觉醒|女性力量|独立女性|大女主|婚姻是|彩礼(?:是|不)|厌女|重男轻女|girlshelpgirls|女性互助|清醒女|智者不入爱河|搞钱不搞男', 'topic'],
+  [1, '雌竞|娇妻|女权|女性主义|女性觉醒|婚姻是|彩礼(?:是|不)|厌女|重男轻女|智者不入爱河|搞钱不搞男', 'topic'],
 ].map(([score, source, kind]) => ({ score, kind, re: new RegExp(source, 'gu') }));
 
 // 说的是反对此类言论，不是持有此类立场。
@@ -149,6 +151,29 @@ export function wordFinder(entries = []) {
     }
     return found;
   };
+}
+
+// —— 迎合女性：夸捧、讨好女性，但不排斥男性。没人会刻意规避这类说法，直接匹配原文 ——
+const HER = '(?:女(?:人|生|孩子?|性)|姐妹|姐姐|小仙女)们?';
+const ANY = '[^\\s#，。！？；、,.!?;|]';
+const PRAISE = [
+  [2, '女性(?:力量|之光|互助|万岁)|她力量|girls?power|girlshelpgirls|(?:女性|女生|女孩)至上|(?<!不)媚女'],
+  [2, `(?:致敬|赞美|歌颂)${ANY}{0,4}?女性|女性${ANY}{0,3}?(?:真|最|很|太|多么?)伟大`],
+  [2, '宠爱?(?:女粉|女生|女孩|姐妹|姐姐)'],
+  [2, `${HER}${ANY}{0,3}?(?:就(?:该|要|是|应该)|值得|生来|天生|永远|都是?|本来就?)${ANY}{0,6}?(?:被爱|被宠|宠爱|最好|最美|最棒|公主|女王|仙女|发光|闪闪|闪耀|优秀|伟大|完美|了不起)`],
+  [2, `${HER}${ANY}{0,6}?(?:铠甲|奢侈品|底气)`],
+  [1, '独立女性|大女主(?!短?剧|文|小说|漫)|清醒女'],
+].map(([score, source]) => ({ score, re: new RegExp(source, 'giu') }));
+function praise(raw) {
+  const found = PRAISE.flatMap(({ score, re }) => [...String(raw ?? '').matchAll(re)].map(m => ({ score, raw: m[0] })));
+  return { score: Math.max(0, ...found.map(x => x.score)), matched: [...new Set(found.map(x => x.raw))] };
+}
+/** 夸捧女性的说法。昵称或简介里明说一次即算；作品标题至少两条，泛泛的词要更多 */
+export function flatter({ nickname, signature, titles = [] }) {
+  const said = [['nickname', nickname], ['signature', signature]].map(([source, text]) => ({ source, text: text ?? '', ...praise(text) })).filter(x => x.score);
+  const posts = titles.map((text, index) => ({ source: 'post', text, index, ...praise(text) })).filter(x => x.score).sort((a, b) => b.score - a.score);
+  const score = said.reduce((n, x) => n + x.score, 0) + (posts.length > 1 ? posts.reduce((n, x) => n + x.score / 2, 0) : 0);
+  return { hit: score >= 2, quotes: [...said, ...posts.slice(0, 6)].map(({ score: _, ...q }) => q) };
 }
 
 /** 综合昵称、简介与近期作品标题判断 */

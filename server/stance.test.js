@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { analyze, judge, wordFinder } from './stance.js';
+import { analyze, flatter, judge, wordFinder } from './stance.js';
 
 const hit = (signature, o) => judge({ signature }, o).hit;
 
@@ -93,4 +93,16 @@ test('靠多条标题累加才命中时，列出的标题足以支持结论', ()
   const titles = ['警惕父权', '不婚不育', '服美役', '冠姓权', '今天吃火锅', '女本位'], r = judge({ nickname: 'a', signature: '', titles });
   assert.equal(r.hit, true);
   assert.ok(r.matched_posts.length > 3); assert.ok(judge({ nickname: 'a', titles: r.matched_posts.map(p => p.title) }).hit);
+});
+
+test('夸捧女性单独归类，不算性别对立；表情里的 ♂ 不指男性', () => {
+  const titles = ['#女性肌肉力量 #女性力量训练的重要性', '#肌肉才是女生真正的奢侈品 #女性力量'];
+  assert.equal(judge({ titles: [...titles, ...titles, ...titles] }).hit, false);
+  const found = flatter({ nickname: '健身', signature: '每天训练', titles });
+  assert.equal(found.hit, true);
+  assert.deepEqual(found.quotes[0].matched, ['女性力量']);
+  for (const t of ['只宠女粉', '女孩子就该被宠爱', '致敬每一位女性', '女人就是最美的']) assert.equal(flatter({ signature: t }).hit, true, t);
+  for (const t of ['', '女生穿搭 欢迎关注', '独立女性 自由摄影师', '大女主短剧推荐', '女孩子都爱喝的奶茶', '一个爱笑的女孩子', '力量训练教练']) assert.equal(flatter({ signature: t }).hit, false, t);
+  assert.equal(flatter({ titles: titles.slice(0, 1) }).hit, false, '一条标题不算');
+  for (const t of ['🙅🏻‍♂️没有团队', '男性禁食，女性这样吃', '🏃‍♂️ 不要停']) assert.equal(hit(t), false, t);
 });

@@ -3,7 +3,7 @@ import { uncollectAuthors } from './uncollect.js';
 const final = ['done','failed','canceled'];
 const marks = ['hit','clear','protected','failed','todo'];
 const outcomes = ['done','failed','skipped','pending','kept','refollowed'];
-const keys = ['bio','zero','inactive','muted','canceled','banned','notFollowingBack','private','business','lowFollowers','keyword'];
+const keys = ['bio','flattery','zero','inactive','muted','canceled','banned','notFollowingBack','private','business','lowFollowers','keyword'];
 const defaults = {days:90,minFollowers:100,protectMutual:true,sensitivity:'standard',scanPosts:true,customKeywords:[]};
 const now = () => Math.floor(Date.now()/1000);
 const error = (message,status=400) => Object.assign(Error(message),{status});
@@ -46,7 +46,7 @@ function options(p){
 function evidence(v){
   obj(v);const e={code:one(v.code,keys),reason:str(v.reason,512)};
   switch(e.code){
-    case 'keyword':case 'bio':
+    case 'keyword':case 'bio':case 'flattery':
       e.quotes=arr(v.quotes,64).map(q=>{
         obj(q);const o={source:one(q.source,['nickname','signature','post']),text:str(q.text,long),matched:arr(q.matched,long).map(s=>str(s,long))};
         if(q.aweme_id!=null)o.aweme_id=id(q.aweme_id);

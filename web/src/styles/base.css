@@ -127,6 +127,16 @@ textarea::placeholder {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 可点开详情的用户名 */
+.opens {
+  width: fit-content;
+  max-width: 100%;
+  cursor: pointer;
+}
+.opens:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .clamp-2 {
   display: -webkit-box;
   -webkit-box-orient: vertical;

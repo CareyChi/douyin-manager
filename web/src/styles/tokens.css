@@ -33,6 +33,7 @@
 
   /* 清理条件，每条一色；键与 cleanState.js 的 CONDITIONS 一致 */
   --c-bio: light-dark(#ab1989, #d62ab7);
+  --c-flattery: light-dark(#0a5763, #2f856e);
   --c-zero: light-dark(#35a570, #27c28c);
   --c-inactive: light-dark(#d9602d, #f99e2d);
   --c-muted: light-dark(#1c2663, #3e7cc4);

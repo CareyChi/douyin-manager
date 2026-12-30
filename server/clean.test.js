@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openDb} from './db.js';
 import {createQueue} from './jobs.js';
-import {match,protectionReason,recheckOldWorks,registerClean,reviseScan} from './clean.js';
+import {match,protectionReason,recheckOldStance,recheckOldWorks,registerClean,reviseScan} from './clean.js';
 
 const DAY=86400, now=1700000000;
 const cases=[
@@ -434,4 +434,27 @@ test('升级重查时，还没执行的取关移出这些人；导入过取关�
   const of=(id,k)=>db.job_items.get(id,k).status;
   assert.deepEqual([of('p','x'),of('p','y'),of('s','x'),of('s','z')],['skipped','pending','failed','done']);
   assert.equal(db.raw.prepare("SELECT status FROM jobs WHERE id='q'").get().status,'canceled');
+});
+
+test('迎合女性：与性别对立分开，途中勾上立即用已有资料判断',async t=>{
+  const db=openDb(':memory:');t.after(()=>db.close());
+  const recent_posts=[1,2].map(i=>({aweme_id:String(i),title:'练背 #女性力量',created_at:1}));
+  const of=(u,c)=>match({recent_posts,...u},{conditions:c,now:9});
+  assert.deepEqual(of({signature:'健身'},['bio','flattery']),['迎合女性言论']);
+  assert.deepEqual(of({signature:'男的勿扰'},['bio','flattery']),['性别对立言论']);
+  assert.deepEqual(of({signature:'男的勿扰'},['flattery']),[]);
+});
+test('升级后按依据重新判断性别对立：不成立的去掉，其他条件和已取关的保留',t=>{
+  const db=openDb(':memory:');t.after(()=>db.close());db.accounts.put({id:'a',mode:'profile',sec_uid:'o'});
+  db.jobs.put({id:'s',account_id:'a',type:'scan',params:{conditions:['bio','inactive'],keywords:[]},status:'done',created_at:1,prepared:1});
+  const bio=(...quotes)=>({code:'bio',reason:'性别对立言论',quotes}), post=i=>({source:'post',text:'#女性力量训练',matched:['女性力量'],aweme_id:String(i),created_at:i});
+  const weak=bio(...[1,2,3,4,5,6].map(post)), strong=bio({source:'signature',text:'男的勿扰',matched:['男的勿扰']}), old={code:'inactive',reason:'长期未更新'};
+  const all={x:[weak],y:[weak,old],z:[strong],done:[weak]};
+  for(const [k,evidence] of Object.entries(all))db.job_items.put({job_id:'s',target_id:k,status:'done',snapshot:{status:'hit',reasons:evidence.map(e=>e.reason),evidence}});
+  db.jobs.put({id:'p',account_id:'a',type:'unfollow',params:{scan:'s'},targets:Object.keys(all),status:'paused',created_at:2,prepared:1});
+  for(const k in all)db.job_items.put({job_id:'p',target_id:k,status:k==='done'?'done':'pending'});
+  recheckOldStance(db);
+  const of=k=>{const {status,reasons}=db.job_items.get('s',k).snapshot;return [status,...reasons];};
+  assert.deepEqual([of('x'),of('y'),of('z'),of('done')],[['clear'],['hit','长期未更新'],['hit','性别对立言论'],['hit','性别对立言论']]);
+  assert.deepEqual(Object.keys(all).map(k=>db.job_items.get('p',k).status),['skipped','pending','pending','done']);
 });

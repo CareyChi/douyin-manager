@@ -1,15 +1,18 @@
 <script setup>
 // 逐条结果：定高行虚拟滚动
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { Check, ExternalLink, RotateCcw, ScanSearch } from '@lucide/vue';
+import EvidenceList from './EvidenceList.vue';
+import HighlightText from './HighlightText.vue';
+import HoverLabel from './HoverLabel.vue';
 import LoadingPlaceholder from './LoadingPlaceholder.vue';
 import SegmentedControl from './SegmentedControl.vue';
 import StateView from './StateView.vue';
 import UiButton from './UiButton.vue';
 import UiImage from './UiImage.vue';
 import { api } from '../api.js';
-import { evidenceLabel, loadSaved, ruleParams, rulesChanged, ruleText } from './cleanState.js';
-import { accounts, attempt, confirm, jobAction, openUser, retryJob, selection, toast } from '../stores.js';
+import { conditionColor, evidenceLabel, evidenceText, excerpt, loadSaved, ruleParams, rulesChanged, ruleText } from './cleanState.js';
+import { accounts, attempt, confirm, jobAction, openByName, openUser, retryJob, selection, toast } from '../stores.js';
 import { keepSelection } from '../motion.js';
 import { canRetry, describe, formatTime, isJobConnected, isUnknown, ITEM_STATUS } from './jobUtils.js';
 import { useFound } from './jobResults.js';
@@ -43,7 +46,26 @@ const counts = computed(() => {
 const options = computed(() =>
   [['all', '全部'], ...(props.job.type === 'scan' ? [['hit', '命中']] : []), ['done', '成功'], ['failed', '失败'], ['skipped', '跳过']].map(([value, label]) => ({ value, label: `${label} ${counts.value[value]}` })),
 );
-const rows = computed(() => (filter.value === 'all' ? (props.items ?? []) : (props.items ?? []).filter((i) => (filter.value === 'hit' ? isHit(i) : i.status === filter.value))));
+/** 正在处理的在最上，其次按处理时间从新到旧，还没处理的按执行顺序排在最后 */
+const sorted = computed(() => {
+  const rank = (i) => (i.status === 'running' ? Infinity : (i.done_at ?? 0));
+  return (props.items ?? [])
+    .map((item, at) => ({ item, at, rank: rank(item) }))
+    .sort((a, b) => (a.rank === b.rank ? (a.rank ? b.at - a.at : a.at - b.at) : b.rank - a.rank))
+    .map((x) => x.item);
+});
+const rows = computed(() => (filter.value === 'all' ? sorted.value : sorted.value.filter((i) => (filter.value === 'hit' ? isHit(i) : i.status === filter.value))));
+// 新结果插在最上面；已经往下滚动时保持正在看的行不动
+watch(rows, (list, before) => {
+  const at = Math.floor(top.value / ROW);
+  const id = before[at]?.target_id;
+  if (!top.value || id === undefined) return;
+  const next = list.findIndex((i) => i.target_id === id);
+  if (next < 0 || next === at) return;
+  const to = top.value + (next - at) * ROW;
+  top.value = to;
+  nextTick(() => scroller.value && (scroller.value.scrollTop = to));
+});
 watch(filter, () => {
   top.value = 0;
   if (scroller.value) scroller.value.scrollTop = 0;
@@ -54,19 +76,56 @@ const height = computed(() => Math.min(VIEW, rows.value.length * ROW));
 const start = computed(() => Math.max(0, Math.min(Math.floor(top.value / ROW) - OVER, rows.value.length - 1)));
 const slice = computed(() => rows.value.slice(start.value, start.value + Math.ceil(VIEW / ROW) + OVER * 2));
 
+/** 行内只放得下一句：有原文的先引原文，并把命中的部分放在最前面 */
+function proofOf(evidence) {
+  const quoted = evidence.find((e) => e.quotes?.length);
+  if (!quoted) return { text: evidence.map(evidenceText).filter(Boolean).join(' · '), terms: [] };
+  const [{ text, matched }] = quoted.quotes;
+  return { text: text.length > 24 ? excerpt(text, matched, 4) : text, terms: matched };
+}
+
+// ---- 悬停标签 ----
+
+const tip = shallowRef(null);
+let timer = 0;
+let shownTips = 0;
+function show(event, content) {
+  clearTimeout(timer);
+  const anchor = event.currentTarget;
+  timer = setTimeout(() => (tip.value = { id: ++shownTips, anchor, ...content }), 200);
+}
+const keep = () => clearTimeout(timer);
+function hide() {
+  clearTimeout(timer);
+  timer = setTimeout(() => (tip.value = null), 150);
+}
+function closeTip() {
+  clearTimeout(timer);
+  tip.value = null;
+}
+watch(filter, closeTip);
+onBeforeUnmount(closeTip);
+function onScroll(event) {
+  top.value = event.target.scrollTop;
+  closeTip();
+}
+
 const found = useFound(() => props.job, () => slice.value);
 const view = computed(() =>
   slice.value.map((item) => {
     const info = describe(props.job, item, found(item));
     const unknown = isUnknown(item);
     const hit = isHit(item);
-    const reasons = hit ? (item.snapshot.evidence?.map(evidenceLabel) ?? item.snapshot.reasons ?? []).join('、') : '';
+    const evidence = item.snapshot?.evidence?.length ? item.snapshot.evidence : null;
+    const reasons = hit ? (evidence?.map(evidenceLabel) ?? item.snapshot.reasons ?? []).join('、') : '';
     return {
       item,
       info,
       unknown,
       result: unknown ? '结果未知' : hit ? '命中' : ITEM_STATUS[item.status],
       reason: reasons || (item.status === 'done' && /^(已取关|已完成)$/.test(item.message ?? '') ? '' : (item.message ?? '')),
+      evidence,
+      proof: evidence && proofOf(evidence),
       pickable: refollowable.value && item.status === 'done',
     };
   }),
@@ -134,7 +193,7 @@ function openPerson(row, event) {
       <UiButton v-if="filter === 'hit'" size="sm" :icon="ScanSearch" :loading="busy" @click="act(rescreen)">重新筛查</UiButton>
     </div>
     <p v-if="!rows.length" class="none muted">没有条目</p>
-    <div v-else ref="scroller" class="scroller" tabindex="0" role="list" aria-label="逐条结果" :style="{ height: `${height}px` }" @scroll.passive="top = $event.target.scrollTop" @mousedown="keepSelection">
+    <div v-else ref="scroller" class="scroller" tabindex="0" role="list" aria-label="逐条结果" :style="{ height: `${height}px` }" @scroll.passive="onScroll" @mousedown="keepSelection">
       <div class="space" :style="{ height: `${rows.length * ROW}px` }">
         <div class="window" :style="{ transform: `translateY(${start * ROW}px)` }">
           <div
@@ -142,7 +201,7 @@ function openPerson(row, event) {
             :key="row.item.target_id"
             role="listitem"
             class="line swipe"
-            :class="{ 'is-on': row.pickable && selection.has(row.item.target_id), pickable: row.pickable }"
+            :class="{ scan: job.type === 'scan', 'is-on': row.pickable && selection.has(row.item.target_id), pickable: row.pickable }"
             @click="toggle(row.item, $event)"
           >
             <span class="pick">
@@ -154,9 +213,13 @@ function openPerson(row, event) {
               <UiImage :src="row.info.image" :alt="row.info.name" round />
             </button>
             <span v-else class="thumb"><UiImage :src="row.info.image" :alt="row.info.name" /></span>
-            <span class="name ellipsis" :title="row.info.name">{{ row.info.name }}</span>
+            <span class="name ellipsis" :class="{ opens: row.info.user }" @mouseenter="show($event, { text: row.info.name })" @mouseleave="hide" @click="row.info.user && openByName($event, (e) => { closeTip(); openPerson(row, e); })">{{ row.info.name }}</span>
             <span class="result" :class="[row.item.status, { unknown: row.unknown }]">{{ row.result }}</span>
-            <span class="why aux ellipsis" :title="row.reason">{{ row.unknown ? '请到抖音核对' : row.reason }}</span>
+            <span v-if="row.evidence" class="why" tabindex="0" @mouseenter="show($event, { evidence: row.evidence })" @mouseleave="hide" @focus="show($event, { evidence: row.evidence })" @blur="hide">
+              <span class="aux ellipsis"><i class="tint" :style="{ background: conditionColor(row.evidence[0].code) }" aria-hidden="true" />{{ row.reason || row.evidence.map(evidenceLabel).join('、') }}</span>
+              <HighlightText v-if="row.proof.text" class="proof ellipsis" :text="row.proof.text" :terms="row.proof.terms" />
+            </span>
+            <span v-else class="why aux ellipsis" @mouseenter="row.reason && show($event, { text: row.reason })" @mouseleave="hide">{{ row.unknown ? '请到抖音核对' : row.reason }}</span>
             <span class="time aux">{{ formatTime(row.item.done_at) }}</span>
             <span class="go">
               <a v-if="row.info.url && (row.unknown || row.item.status === 'failed')" :href="row.info.url" target="_blank" rel="noreferrer noopener" :aria-label="`在抖音打开 ${row.info.name}`" title="在抖音打开" @click.stop>
@@ -167,6 +230,10 @@ function openPerson(row, event) {
         </div>
       </div>
     </div>
+    <HoverLabel v-if="tip" :key="tip.id" :anchor="tip.anchor" @enter="keep" @leave="hide">
+      <EvidenceList v-if="tip.evidence" :evidence="tip.evidence" />
+      <template v-else>{{ tip.text }}</template>
+    </HoverLabel>
   </div>
 </template>
 
@@ -189,6 +256,7 @@ function openPerson(row, event) {
   width: 100%;
   overflow-y: auto;
   overscroll-behavior: contain;
+  overflow-anchor: none;
 }
 .space {
   position: relative;
@@ -202,6 +270,16 @@ function openPerson(row, event) {
   height: 60px;
   padding: 0 var(--s2);
   border-radius: var(--r-cover);
+}
+/* 扫描结果的昵称短，位置留给依据 */
+.line.scan {
+  grid-template-columns: 18px 40px minmax(0, 150px) 40px minmax(0, 1fr) 84px 28px;
+}
+.why {
+  min-width: 0;
+}
+.why > .ellipsis {
+  display: block;
 }
 .pickable {
   cursor: pointer;
@@ -228,6 +306,7 @@ function openPerson(row, event) {
   border-radius: 50%;
 }
 .name {
+  max-width: min(100%, 320px);
   font-weight: 700;
 }
 .result {

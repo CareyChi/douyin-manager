@@ -192,7 +192,7 @@ async function cancel() {
           <button type="button" class="face" :data-avatar="p.sec_uid" :aria-label="`查看 ${p.nickname}`" @click="openUser(p, { list: failed, from: $event.currentTarget })">
             <UiImage :src="p.avatar" :alt="p.nickname" round />
           </button>
-          <strong class="ellipsis">{{ p.nickname }}</strong>
+          <strong class="ellipsis opens" @click="openUser(p, { list: failed, from: $event.currentTarget })">{{ p.nickname }}</strong>
           <span class="aux ellipsis bad" :title="p.message">{{ p.message }}</span>
         </li>
       </ul>
@@ -218,7 +218,7 @@ async function cancel() {
           <button type="button" class="face" :data-avatar="p.sec_uid" :aria-label="`查看 ${p.nickname}`" @click="openUser(p, { list: queue, from: $event.currentTarget })">
             <UiImage :src="p.avatar" :alt="p.nickname" round />
           </button>
-          <strong class="ellipsis"><span class="swipe" :class="{ 'is-on': p.status === 'running' }">{{ p.nickname }}</span></strong>
+          <strong class="ellipsis opens" @click="openUser(p, { list: queue, from: $event.currentTarget })"><span class="swipe" :class="{ 'is-on': p.status === 'running' }">{{ p.nickname }}</span></strong>
           <span class="aux">{{ p.status === 'running' ? '取关中' : '' }}</span>
         </li>
       </TransitionGroup>
