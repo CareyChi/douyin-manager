@@ -204,15 +204,26 @@ watch([editing, () => scanJob.value?.id], ([on]) => {
 
 const scanItems = computed(() => [...scan.items.value.values()]);
 // 展示与提交共用相同的扫描命中、当前关注关系和保护规则。
+// 扫描中每秒更新多次：结果和这个人的资料都没变的沿用上次的对象（白名单变化时 byId 里的对象会全部换新）。
+const hitCache = new WeakMap();
 function scanHits(items, following, job, owner) {
   const result = [];
+  const keepMutual = job.params?.protectMutual !== false;
   for (const item of items) {
     if (item.snapshot?.status !== 'hit') continue;
     const person = following.get(item.target_id);
-    if (!person || person.whitelisted || isWhitelisted(owner, person) || (person.mutual && job.params?.protectMutual !== false)) continue;
+    if (!person || (person.mutual && keepMutual)) continue;
+    const cached = hitCache.get(item);
+    if (cached?.person === person) {
+      result.push(cached.hit);
+      continue;
+    }
+    if (person.whitelisted || isWhitelisted(owner, person)) continue;
     const fresh = item.snapshot.user;
-    result.push({ ...person, ...fresh, sec_uid: person.sec_uid, mutual: person.mutual, whitelisted: false,
-      last_post_at: fresh?.last_post_at ?? person.last_post_at, reasons: item.snapshot.reasons, evidence: ranked(item.snapshot.evidence ?? []) });
+    const hit = { ...person, ...fresh, sec_uid: person.sec_uid, mutual: person.mutual, whitelisted: false,
+      last_post_at: fresh?.last_post_at ?? person.last_post_at, reasons: item.snapshot.reasons, evidence: ranked(item.snapshot.evidence ?? []) };
+    hitCache.set(item, { person, hit });
+    result.push(hit);
   }
   return result;
 }
@@ -604,7 +615,8 @@ function closeRun() {
 const noHits = computed(() => stage.value === 'review' && scan.loaded.value && !hits.value.length);
 const gather = computed(() => stage.value !== 'setup' && !noHits.value && !waiting.value);
 const layout = computed(() => (noHits.value && !unknown.value.length ? 'bare' : stage.value));
-const litIds = computed(() => (stage.value === 'setup' ? matched.value : new Set()));
+const NONE = new Set();
+const litIds = computed(() => (stage.value === 'setup' ? matched.value : NONE));
 const marks = computed(() => {
   const result = new Map();
   if (stage.value === 'setup') {
@@ -637,24 +649,29 @@ const tints = computed(() => {
   return new Map([...matched.value].map((id) => [id, categoryOf(codes.value.get(id).filter((k) => chosen.includes(k)))]));
 });
 // 执行时只有本次取关的人留在左侧，没勾选的飞回原位。扫描中按命中先后排，扫完后同一条件的排在一起
-const picked = computed(() => {
+// 名单没变时沿用原数组，点阵不必重新排
+const picked = computed((before) => {
+  const list = pickedNow();
+  return before?.length === list.length && list.every((id, i) => id === before[i]) ? before : list;
+});
+function pickedNow() {
   if (stage.value === 'setup') return [];
   if (stage.value === 'run') return byCondition([...run.items.value.keys()], hitCodes.value);
   const list = hits.value.map((u) => u.sec_uid);
   return stage.value === 'review' ? byCondition(list, hitCodes.value) : list;
-});
+}
 const runTally = computed(() => tally(picked.value.filter((id) => !gone.value.has(id)).map((id) => hitCodes.value.get(id) ?? []), conditions.value));
 const off = computed(() => {
   if (stage.value === 'review') return new Set(picked.value.filter((id) => !selection.has(id)));
   if (stage.value === 'run') return new Set(picked.value.filter((id) => marks.value.get(id) === 'failed'));
-  return new Set();
+  return NONE;
 });
 const pickedLabel = computed(() => {
   if (stage.value !== 'run') return '命中';
   return ACTIVE.includes(runJob.value.status) ? '待取关' : '未取关';
 });
 const gone = computed(() => {
-  if (stage.value !== 'run') return new Set();
+  if (stage.value !== 'run') return NONE;
   return new Set([...run.items.value.values()].filter((i) => i.status === 'done').map((i) => i.target_id));
 });
 

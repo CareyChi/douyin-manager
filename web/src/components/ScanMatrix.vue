@@ -50,11 +50,20 @@ const spoken = ref('');
 /** 全部可打开时提示写在点阵上，否则只跟着可打开的点朗读 */
 const allOpen = computed(() => props.ids.every((id) => props.canOpen(id)));
 
+// 上万个点、每秒几十次更新：循环里不经过响应式的 props，只处理有变化的点
 const nodes = new Map();
+/** 正在过渡的点 */
+const moving = new Set();
+let marks = props.marks;
+let tints = props.tints;
 let ctx;
-/** 静止的点画在底图上，只在有变化时重画；逐帧动画只叠加正在动的点和光晕 */
+/** 静止的点画在底图上，有变化的单独擦掉重画，变化很多时才整张重画（stale）；逐帧动画只叠加正在动的点和光晕 */
 const base = document.createElement('canvas');
+const ground = base.getContext('2d');
+const MANY = 800;
 let stale = true;
+/** 命中区当前的点距 */
+let packed = null;
 /** 正在处理的点 */
 let running = [];
 let colors = {};
@@ -89,12 +98,24 @@ function regions() {
   return { cluster: { x: 0, y: 0, w, h: top }, home: { x: 0, y: top + LABEL, w, h: h - top - LABEL * 2 } };
 }
 
+/** 命中区的点距：放不下时一次多缩一些，留出三成空位，不让已有的点每多几个就重排 */
+function pack(n, area) {
+  const room = (p) => Math.max(1, Math.floor(area.w / p));
+  const space = (p) => Math.floor(area.h / p) * room(p);
+  if (packed?.w !== area.w || packed.h !== area.h || space(packed.p) > n * 2.5) packed = { w: area.w, h: area.h, p: 18 };
+  if (space(packed.p) < n) while (space(packed.p) < n * 1.3 && packed.p > 3) packed.p -= 0.5;
+  return { p: packed.p, cols: room(packed.p) };
+}
+
 function layout() {
   if (!size.width) return;
+  const { ids, picked, lit, off, gone, snapshot } = props;
+  ({ marks, tints } = props);
   const { home, cluster, side } = regions();
   const now = performance.now();
-  const instant = props.snapshot || reducedMotion();
-  const n = props.ids.length;
+  const instant = snapshot || reducedMotion();
+  if (instant) stale = true;
+  const n = ids.length;
   const grid = fit(n, home.w, home.h, 22);
   pitch = grid.p;
   const left = home.x + (home.w - grid.cols * grid.p) / 2;
@@ -102,29 +123,27 @@ function layout() {
   const bottom = top + grid.rows * grid.p;
   const radius = Math.min(7, grid.p * 0.34);
 
-  const present = new Set(props.ids);
+  const present = new Set(ids);
   const slot = new Map();
-  if (cluster) for (const id of props.picked) if (present.has(id)) slot.set(id, slot.size);
+  if (cluster) for (const id of picked) if (present.has(id)) slot.set(id, slot.size);
   let box = null;
   if (cluster) {
     let p = 18;
-    const room = () => Math.max(1, Math.floor((cluster.w * (side ? 0.86 : 1)) / p));
     let cols;
-    if (props.snapshot) {
+    if (snapshot) {
       // 极端快照可能几乎全命中；按实际点数缩小间距，不能让早期行溢出画布。
       const width = Math.max(1, cluster.w * 0.86), height = Math.max(1, bottom - cluster.y);
       cols = Math.max(1, Math.ceil(Math.sqrt(slot.size * width / height)));
       p = Math.min(p, width / cols, height / Math.max(1, Math.ceil(slot.size / cols)));
     } else {
-      while (Math.ceil(slot.size / room()) * p > cluster.h && p > 3) p -= 0.5;
-      cols = room();
+      ({ p, cols } = pack(slot.size, { w: cluster.w * (side ? 0.86 : 1), h: cluster.h }));
     }
     box = { p, cols, left: cluster.x + (cluster.w - cols * p) / 2, base: side ? bottom : cluster.y + cluster.h };
   }
 
   let rest = 0;
-  props.ids.forEach((id, i) => {
-    const gone = props.gone.has(id);
+  ids.forEach((id, i) => {
+    const hidden = gone.has(id);
     const at = slot.get(id);
     let x;
     let y;
@@ -133,42 +152,53 @@ function layout() {
       x = left + (i % grid.cols) * grid.p + grid.p / 2;
       y = top + Math.floor(i / grid.cols) * grid.p + grid.p / 2;
       r = radius;
-      if (!gone) rest++;
+      if (!hidden) rest++;
     } else {
       x = box.left + (at % box.cols) * box.p + box.p / 2;
       y = box.base - Math.floor(at / box.cols) * box.p - box.p / 2;
       r = Math.min(6.5, box.p * 0.36);
     }
-    const lit = at === undefined ? props.lit.has(id) : !props.off.has(id);
-    const target = { x, y: gone ? y - 16 : y, r: gone ? 0 : r, a: gone ? 0 : 1, l: lit ? 1 : 0 };
+    const l = (at === undefined ? lit.has(id) : !off.has(id)) ? 1 : 0;
+    const a = hidden ? 0 : 1;
+    if (hidden) {
+      y -= 16;
+      r = 0;
+    }
     let node = nodes.get(id);
     if (!node) {
-      node = { id, x, y: y + 10, r: 0, a: 0, l: target.l };
+      node = { id, x, y: y + 10, r: 0, a: 0, l };
       nodes.set(id, node);
     }
     node.picked = at !== undefined;
-    move(node, target, now, instant, at === undefined ? (i % grid.cols) * 4 + (i % 7) * 9 : (at % 12) * 14);
+    const to = node.to;
+    if (to && to.x === x && to.y === y && to.r === r && to.a === a && to.l === l) return;
+    lift(node);
+    node.cell = at === undefined ? grid.p : box.p;
+    move(node, { x, y, r, a, l }, now, instant, at === undefined ? (i % grid.cols) * 4 + (i % 7) * 9 : (at % 12) * 14);
   });
-  for (const id of nodes.keys()) if (!present.has(id)) nodes.delete(id);
+  for (const [id, node] of nodes) {
+    if (present.has(id)) continue;
+    lift(node);
+    moving.delete(node);
+    nodes.delete(id);
+  }
 
   let alive = 0;
-  for (const id of slot.keys()) if (!props.gone.has(id)) alive++;
+  for (const id of slot.keys()) if (!gone.has(id)) alive++;
   const list = [{ key: 'rest', label: props.restLabel, count: rest, x: left, y: bottom + 8 }];
   if (cluster) list.unshift({ key: 'picked', label: props.pickedLabel, count: alive, x: box.left, y: box.base + 8 });
   zones.value = list;
   setHover(null);
   if (document.activeElement === canvas.value) point(nodes.get(cursor));
-  stale = true;
-  start();
+  restyle();
 }
 
 function move(node, to, now, instant, delay) {
-  const last = node.to;
-  if (last && last.x === to.x && last.y === to.y && last.r === to.r && last.a === to.a && last.l === to.l) return;
   node.to = to;
   if (instant) {
     Object.assign(node, to);
     node.start = 0;
+    moving.delete(node);
     return;
   }
   node.from = { x: node.x, y: node.y, r: node.r, a: node.a, l: node.l };
@@ -179,22 +209,22 @@ function move(node, to, now, instant, delay) {
   node.cx = Math.min(size.width - 6, Math.max(6, (node.x + to.x) / 2 - dy * bend));
   node.cy = Math.min(size.height - 6, Math.max(6, (node.y + to.y) / 2 + dx * bend));
   node.start = now + delay;
+  moving.add(node);
 }
 
 // ---- 绘制 ----
 
 function step(now) {
-  let moving = false;
-  for (const n of nodes.values()) {
-    if (!n.start) continue;
+  const landed = [];
+  for (const n of moving) {
     const t = (now - n.start) / DURATION;
     if (t >= 1) {
       Object.assign(n, n.to);
       n.start = 0;
-      stale = true;
+      moving.delete(n);
+      landed.push(n);
       continue;
     }
-    moving = true;
     if (t <= 0) continue;
     const e = easeInOut(t);
     const u = 1 - e;
@@ -205,8 +235,10 @@ function step(now) {
     n.a = from.a + (to.a - from.a) * e;
     n.l = from.l + (to.l - from.l) * e;
   }
+  if (landed.length > MANY) stale = true;
+  else landed.forEach(place);
   const pulsing = draw(now);
-  frame = moving || (pulsing && !reducedMotion()) ? requestAnimationFrame(step) : 0;
+  frame = moving.size || (pulsing && !reducedMotion()) ? requestAnimationFrame(step) : 0;
 }
 
 function start() {
@@ -214,7 +246,7 @@ function start() {
 }
 
 function styleOf(node) {
-  const mark = props.marks.get(node.id);
+  const mark = marks.get(node.id);
   if (node.picked) return mark === 'failed' ? 'failed' : 'off';
   if (mark === 'todo') return 'faint';
   if (mark === 'protected' || mark === 'failed') return mark;
@@ -275,15 +307,53 @@ function hollow(g, style, circles, tint) {
   g.globalAlpha = alpha;
 }
 
-/** 画出静止（moving 为假）或过渡中的点 */
-function plot(g, moving) {
-  const batch = {};
+/** 点的画法：样式[:条件色] */
+function keyOf(node, lit) {
+  const plain = lit ? 'mark' : styleOf(node);
+  const tint = (lit || plain === 'off') && tints.get(node.id);
+  return tint ? `${plain}:${tint}` : plain;
+}
+
+/** 把一个静止的点画到底图上，记下位置和画法 */
+function place(n) {
+  if (stale) return;
+  const lit = n.l >= 0.99;
+  n.drawn = { x: n.x, y: n.y, cell: n.cell, key: keyOf(n, lit) };
+  if (n.a > 0.01) paint(ground, n.drawn.key, [[n.x, n.y, lit ? n.r * 1.2 : n.r]]);
+}
+
+/** 从底图上擦掉它那一格 */
+function lift(n) {
+  if (!n.drawn) return;
+  const { x, y, cell } = n.drawn;
+  if (!stale) ground.clearRect(x - cell / 2, y - cell / 2, cell, cell);
+  n.drawn = null;
+}
+
+/** 状态或颜色变了的点在底图上重画 */
+function restyle() {
+  ({ marks, tints } = props);
+  running = [];
+  const changed = [];
   for (const n of nodes.values()) {
-    if (Boolean(n.start) !== moving || n.a <= 0.01) continue;
-    const tint = props.tints.get(n.id) ? `:${props.tints.get(n.id)}` : '';
-    const plain = styleOf(n);
-    const style = plain === 'off' ? plain + tint : plain;
-    const mark = 'mark' + tint;
+    if (marks.get(n.id) === 'now') running.push(n);
+    if (n.drawn && n.drawn.key !== keyOf(n, n.l >= 0.99)) changed.push(n);
+  }
+  if (changed.length > MANY) stale = true;
+  for (const n of changed) {
+    lift(n);
+    place(n);
+  }
+  start();
+}
+
+/** 画出一批点 */
+function plot(g, list) {
+  const batch = {};
+  for (const n of list) {
+    if (n.a <= 0.01) continue;
+    const style = keyOf(n, false);
+    const mark = keyOf(n, true);
     if (n.a >= 0.99 && (n.l <= 0.01 || n.l >= 0.99)) {
       const lit = n.l >= 0.99;
       (batch[lit ? mark : style] ??= []).push([n.x, n.y, lit ? n.r * 1.2 : n.r]);
@@ -309,10 +379,10 @@ function drawBase() {
   // 重设尺寸同时清空
   base.width = canvas.value.width;
   base.height = canvas.value.height;
-  const g = base.getContext('2d');
-  g.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);
-  plot(g, false);
-  running = [...nodes.values()].filter((n) => props.marks.get(n.id) === 'now');
+  ground.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);
+  const still = [...nodes.values()].filter((n) => !moving.has(n));
+  plot(ground, still);
+  for (const n of still) n.drawn = { x: n.x, y: n.y, cell: n.cell, key: keyOf(n, n.l >= 0.99) };
 }
 
 function draw(now = performance.now()) {
@@ -323,7 +393,7 @@ function draw(now = performance.now()) {
   ctx.clearRect(0, 0, canvas.value.width, canvas.value.height);
   ctx.drawImage(base, 0, 0);
   ctx.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);
-  plot(ctx, true);
+  plot(ctx, moving);
 
   // 正在处理的点向外扩散一圈荧光
   for (const n of running) {
@@ -373,6 +443,7 @@ function resize() {
   size = { width, height, dpr };
   canvas.value.width = Math.round(width * dpr);
   canvas.value.height = Math.round(height * dpr);
+  stale = true;
   layout();
   draw();
 }
@@ -473,8 +544,8 @@ function click(event) {
 let observer;
 const scheme = window.matchMedia('(prefers-color-scheme: dark)');
 
-watch(() => [props.ids, props.marks, props.lit, props.picked, props.off, props.gone, props.gather], layout);
-watch(() => [props.marks, props.tints], () => { stale = true; start(); });
+watch(() => [props.ids, props.lit, props.picked, props.off, props.gone, props.gather], layout);
+watch(() => [props.marks, props.tints], restyle);
 watch(() => props.hot, start);
 watch(theme, recolor, { flush: 'post' });
 
