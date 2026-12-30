@@ -214,7 +214,7 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
               <p v-if="history && !u.evidence.length && u.reasons.length" class="bio">{{ u.reasons.join('、') }}</p>
               <dl class="evidence">
                 <div v-for="(e, i) in u.evidence" :key="e.code" class="line" :class="{ also: i }">
-                  <dt><span class="tag"><i v-if="!i" class="tint" :style="{ background: conditionColor(e.code) }" aria-hidden="true" />{{ evidenceLabel(e) }}</span></dt>
+                  <dt><span class="tag"><i v-if="!i" class="tint" :style="{ background: conditionColor(e.code) }" aria-hidden="true" />{{ evidenceLabel(e, params) }}</span></dt>
                   <dd v-if="e.quotes">
                     <p v-for="q in quotesOf(u, e)" :key="q.key" class="quote">
                       <span class="source">{{ SOURCES[q.source] }}<template v-if="q.created_at">（{{ formatDate(q.created_at) }}）</template>：</span>

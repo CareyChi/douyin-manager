@@ -299,7 +299,7 @@ watch(
     review.active = reviewing.value;
     review.account = accountId.value;
     review.users = new Map(hits.value.map((u) => [u.sec_uid, u]));
-    review.reasons = new Map(hits.value.map((u) => [u.sec_uid, u.evidence.map((e) => (e.threshold != null ? evidenceLabel(e) : CONDITIONS[e.code].reason))]));
+    review.reasons = new Map(hits.value.map((u) => [u.sec_uid, u.evidence.map((e) => (e.threshold != null || e.code === 'inactive' ? evidenceLabel(e, scanJob.value.params) : CONDITIONS[e.code].reason))]));
   },
   { immediate: true },
 );
@@ -397,7 +397,7 @@ async function startScan(params) {
 }
 /** 扫描完不经审核直接取关；影响大，不记住，每次重新打开 */
 const direct = ref(false);
-/** 取关后取消收藏这些人的作品；不记住，每次重新打开 */
+/** 取关后取消喜欢、收藏这些人的作品；不记住，每次重新打开 */
 const uncollect = ref(false);
 watch([accountId, stage], () => (direct.value = uncollect.value = false));
 /** 审核时的同一选择，初值沿用扫描时的 */
@@ -433,11 +433,11 @@ async function scanNow() {
   await startScan(params);
 }
 
-const confirmDirect = ({ conditions, mode, minFollowers, minWorks, protectMutual, uncollect: also, alts: withAlts }, confirmText) =>
+const confirmDirect = ({ conditions, mode, days, minFollowers, minWorks, protectMutual, uncollect: also, alts: withAlts }, confirmText) =>
   confirm({
     title: '扫描完直接取关',
     message: '命中的人不经审核直接取关，判断可能有误。取关后可以在完成页重新关注。',
-    facts: [['条件', conditions.map((k) => conditionLabel(k, { minFollowers, minWorks })).join(mode === 'all' ? ' 且 ' : '、')], ['互相关注的人', protectMutual !== false ? '保留' : '不保留'], ...(withAlts !== false ? [['小号', '简介里写明的小号同步取关']] : []), ...(also ? [['收藏', '取消他们的作品，不能撤销']] : [])],
+    facts: [['条件', conditions.map((k) => conditionLabel(k, { days, minFollowers, minWorks })).join(mode === 'all' ? ' 且 ' : '、')], ['互相关注的人', protectMutual !== false ? '保留' : '不保留'], ...(withAlts !== false ? [['小号', '简介里写明的小号同步取关']] : []), ...(also ? [['喜欢、收藏', '取消他们的作品，不能撤销']] : [])],
     confirmText,
     danger: true,
   });
@@ -448,7 +448,7 @@ async function changeOptions(patch) {
   if (patch.autoUnfollow && !(await confirmDirect(params, '打开'))) return;
   // 要审核的，取关前的确认框会写明条数；直接取关时没有下一次确认
   if (patch.uncollect && params.autoUnfollow && !(await confirm({
-    title: '同时取消收藏作品', message: '已打开“扫描完直接取关”，不会再确认。取消收藏后不能一键恢复。', confirmText: '打开', danger: true,
+    title: '同时取消喜欢、收藏', message: '已打开“扫描完直接取关”，不会再确认。取消后不能一键恢复。', confirmText: '打开', danger: true,
   }))) return;
   changing.value = true;
   await jobAction.update(id, patch);
@@ -489,7 +489,7 @@ async function applyRules() {
   router.replace('/clean');
 }
 
-/** 重新扫描的结果先给人看，不沿用“直接取关”和“取消收藏” */
+/** 重新扫描的结果先给人看，不沿用“直接取关”和“取消喜欢、收藏” */
 const rescan = () => {
   const { afterSync: _afterSync, autoUnfollow: _autoUnfollow, uncollect: _uncollect, ...params } = scanJob.value.params;
   return startScan(params);
@@ -550,7 +550,7 @@ async function unfollow() {
   const facts = [['人数', `${formatNumber(targets.length)} 人`]];
   if (extra.length) facts.push(altFact(extra));
   if (settings.value) facts.push(['预计用时', formatDuration(estimateWrite(targets.length + extra.length, settings.value))]);
-  if (also) facts.push(['收藏', (await collectedOf(owner, targets)).text]);
+  if (also) facts.push(['喜欢、收藏', (await collectedOf(owner, targets)).text]);
   if (!guard.current()) return;
   const limit = settings.value?.writeDailyLimit;
   const message = limit && targets.length > limit ? `超过每日上限 ${limit} 人，到上限后暂停` : undefined;
@@ -663,7 +663,7 @@ const describe = (id) => {
   const user = byId.value.get(id);
   if (!user) return '';
   const hit = review.users.get(id);
-  if (hit) return `${user.nickname} · ${evidenceLabel(hit.evidence[0])}`;
+  if (hit) return `${user.nickname} · ${evidenceLabel(hit.evidence[0], scanJob.value?.params)}`;
   return user.whitelisted ? `${user.nickname} · 白名单` : user.nickname;
 };
 function openDot(id) {
@@ -881,7 +881,7 @@ onBeforeUnmount(offOpen);
               <CleanOthers :run="otherRun" class="also" />
               <div v-if="hits.length" class="also switches">
                 <UiSwitch v-model="reviewAlts">同步取关小号</UiSwitch>
-                <UiSwitch v-model="reviewUncollect">同时取消收藏作品</UiSwitch>
+                <UiSwitch v-model="reviewUncollect">同时取消喜欢、收藏</UiSwitch>
               </div>
               <StateView
                 v-if="!hits.length && !unknown.length"

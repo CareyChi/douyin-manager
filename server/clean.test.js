@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openDb} from './db.js';
 import {createQueue} from './jobs.js';
-import {match,protectionReason,recheckOldStance,recheckOldStatus,recheckOldWorks,registerClean,reviseScan} from './clean.js';
+import {match,protectionReason,registerClean,reviseScan} from './clean.js';
 
 const DAY=86400, now=1700000000;
 const cases=[
@@ -106,24 +106,6 @@ test('抖音对禁言、禁止关注、封禁的人都标 is_ban，按主页的�
     // 处罚解除后不再命中
     f.db.users.put({sec_uid:'u',notice:''});
   }
-});
-test('升级后重查旧版当成封禁的人和作品全被隐藏的人，资料标记一并作废',t=>{
-  const db=openDb(':memory:');t.after(()=>db.close());db.accounts.put({id:'a',mode:'profile',sec_uid:'o'});
-  const now=Math.floor(Date.now()/1000);
-  for(const [k,edge,user] of [['x',{profile_evidence:[null,1,null],profile_checked_at:now,profile_count:0},{banned:1}],['h',{profile_count:140,works_checked_at:now,recent_posts:[]},{}],['p',{profile_count:40,works_checked_at:now,recent_posts:[]},{secret:1}],['n',{profile_count:3,works_checked_at:now,recent_posts:[{}]},{}]]){
-    db.users.put({sec_uid:k,nickname:k,...user});db.user_rel.put({account_id:'a',kind:'following',sec_uid:k,...edge});
-  }
-  for(const [id,status] of [['live','paused'],['ended','done']]){
-    db.jobs.put({id,account_id:'a',type:'scan',params:{conditions:['banned','zero']},status,created_at:1});
-    db.job_items.put({job_id:id,target_id:'x',status:'done',snapshot:{status:'hit',evidence:[{code:'banned'}]}});
-    for(const k of ['h','p','n'])db.job_items.put({job_id:id,target_id:k,status:'done',snapshot:{status:'clear'}});
-  }
-  recheckOldStatus(db);
-  const of=id=>Object.fromEntries(db.raw.prepare('SELECT target_id,status FROM job_items WHERE job_id=?').all(id).map(r=>[r.target_id,r.status]));
-  assert.deepEqual(of('live'),{x:'pending',h:'pending',p:'done',n:'done'});assert.deepEqual(of('ended'),{x:'failed',h:'failed',p:'done',n:'done'});
-  assert.ok(!db.users.get('x').banned);assert.equal(db.user_rel.get('a','following','x').profile_checked_at,undefined);
-  assert.equal(db.user_rel.get('a','following','h').profile_count,140);
-  db.raw.prepare("UPDATE job_items SET status='done' WHERE job_id='live'").run();recheckOldStatus(db);assert.equal(of('live').x,'done','只处理一次');
 });
 test('同时命中多条时按优先级排列',()=>{
   const u={nickname:'',signature:'男生勿扰，脾气不好',aweme_count:0,banned:1,canceled:0};
@@ -439,22 +421,6 @@ test('扫描途中重试失败项：先重试再接着查剩下的；暂停时�
   const order=f.read.slice(at).map(x=>x.replace(/.*\//,''));assert(order.indexOf('u3')<order.indexOf('u44'));assert.equal(queue.get(id).done,45);
   assert.throws(()=>queue.retry(id),/没有失败项/);
 });
-test('升级后重查旧版漏读作品的命中：没结束的放回待查，已结束的改为未能判断，已取关的不动',t=>{
-  const db=openDb(':memory:');t.after(()=>db.close());db.accounts.put({id:'a',mode:'profile',sec_uid:'o'});
-  const snap=code=>({status:'hit',user:{},reasons:[code],evidence:[{code}]});
-  for(const [id,status] of [['live','paused'],['ended','done']]){
-    db.jobs.put({id,account_id:'a',type:'scan',params:{conditions:['inactive']},status,created_at:1,total:4,done:4});
-    for(const [k,code] of [['x','inactive'],['y','lowFollowers'],['z','inactive']])db.job_items.put({job_id:id,target_id:k,status:'done',snapshot:snap(code)});
-    db.job_items.put({job_id:id,target_id:'w',status:'failed',message:'未能判断：作品首页缺少有效时间'});
-  }
-  db.jobs.put({id:'u',account_id:'a',type:'unfollow',params:{scan:'ended'},status:'done',created_at:2});db.job_items.put({job_id:'u',target_id:'z',status:'done'});
-  recheckOldWorks(db);
-  const of=id=>Object.fromEntries(db.raw.prepare('SELECT target_id,status FROM job_items WHERE job_id=?').all(id).map(r=>[r.target_id,r.status]));
-  assert.deepEqual(of('live'),{x:'pending',y:'done',z:'pending',w:'pending'});
-  assert.deepEqual(of('ended'),{x:'failed',y:'done',z:'done',w:'failed'});
-  const j=db.raw.prepare("SELECT status,done,failed FROM jobs WHERE id='ended'").get();assert.deepEqual({...j},{status:'failed',done:2,failed:2});
-  db.raw.prepare("UPDATE job_items SET status='done' WHERE job_id='live'").run();recheckOldWorks(db);assert.equal(of('live').x,'done','只处理一次');
-});
 
 test('改条件的边界：旧取关没结束时不能改；期间扫描结束不按旧条件直接取关；刚读到的互关、更新过的简介都算数',async t=>{
   const f=scanning(t),{queue,until,db}=f;const removed=[];
@@ -480,19 +446,6 @@ test('资料里读到互相关注：保护下来并保存，之后改条件仍�
   const f=fixture(t,{conditions:['zero']},()=>({status_code:0,user:{sec_uid:'u',aweme_count:0,follow_status:2,follower_status:1,follower_count:5}}));
   assert.equal((await f.run()).status,'skipped');assert.equal(f.db.user_rel.get('a','following','u').mutual,true);
 });
-test('升级重查时，还没执行的取关移出这些人；导入过取关结果的保留',t=>{
-  const db=openDb(':memory:');t.after(()=>db.close());db.accounts.put({id:'a',mode:'profile',sec_uid:'o'});
-  db.jobs.put({id:'s',account_id:'a',type:'scan',params:{conditions:['inactive']},status:'done',created_at:1,prepared:1});
-  for(const k of ['x','y','z'])db.job_items.put({job_id:'s',target_id:k,status:'done',snapshot:{status:'hit',evidence:[{code:k==='y'?'lowFollowers':'inactive'}]}});
-  db.raw.prepare("INSERT INTO cleanup_outcomes(cleanup_id,sec_uid,outcome,run,message,done_at,source_at) VALUES('s','z','done','pc','',5,5)").run();
-  db.jobs.put({id:'p',account_id:'a',type:'unfollow',params:{scan:'s'},targets:['x','y'],status:'paused',created_at:2,prepared:1});
-  for(const k of ['x','y'])db.job_items.put({job_id:'p',target_id:k,status:'pending'});
-  db.jobs.put({id:'q',account_id:'a',type:'unfollow',params:{scan:'s'},targets:['x'],status:'queued',created_at:3});
-  recheckOldWorks(db);
-  const of=(id,k)=>db.job_items.get(id,k).status;
-  assert.deepEqual([of('p','x'),of('p','y'),of('s','x'),of('s','z')],['skipped','pending','failed','done']);
-  assert.equal(db.raw.prepare("SELECT status FROM jobs WHERE id='q'").get().status,'canceled');
-});
 
 test('迎合女性：与性别对立分开，途中勾上立即用已有资料判断',async t=>{
   const db=openDb(':memory:');t.after(()=>db.close());
@@ -501,18 +454,4 @@ test('迎合女性：与性别对立分开，途中勾上立即用已有资料�
   assert.deepEqual(of({signature:'健身'},['bio','flattery']),['迎合女性言论']);
   assert.deepEqual(of({signature:'男的勿扰'},['bio','flattery']),['性别对立言论']);
   assert.deepEqual(of({signature:'男的勿扰'},['flattery']),[]);
-});
-test('升级后按依据重新判断性别对立：不成立的去掉，其他条件和已取关的保留',t=>{
-  const db=openDb(':memory:');t.after(()=>db.close());db.accounts.put({id:'a',mode:'profile',sec_uid:'o'});
-  db.jobs.put({id:'s',account_id:'a',type:'scan',params:{conditions:['bio','inactive'],keywords:[]},status:'done',created_at:1,prepared:1});
-  const bio=(...quotes)=>({code:'bio',reason:'性别对立言论',quotes}), post=i=>({source:'post',text:'#女性力量训练',matched:['女性力量'],aweme_id:String(i),created_at:i});
-  const weak=bio(...[1,2,3,4,5,6].map(post)), strong=bio({source:'signature',text:'男的勿扰',matched:['男的勿扰']}), old={code:'inactive',reason:'长期未更新'};
-  const all={x:[weak],y:[weak,old],z:[strong],done:[weak]};
-  for(const [k,evidence] of Object.entries(all))db.job_items.put({job_id:'s',target_id:k,status:'done',snapshot:{status:'hit',reasons:evidence.map(e=>e.reason),evidence}});
-  db.jobs.put({id:'p',account_id:'a',type:'unfollow',params:{scan:'s'},targets:Object.keys(all),status:'paused',created_at:2,prepared:1});
-  for(const k in all)db.job_items.put({job_id:'p',target_id:k,status:k==='done'?'done':'pending'});
-  recheckOldStance(db);
-  const of=k=>{const {status,reasons}=db.job_items.get('s',k).snapshot;return [status,...reasons];};
-  assert.deepEqual([of('x'),of('y'),of('z'),of('done')],[['clear'],['hit','长期未更新'],['hit','性别对立言论'],['hit','性别对立言论']]);
-  assert.deepEqual(Object.keys(all).map(k=>db.job_items.get('p',k).status),['skipped','pending','pending','done']);
 });

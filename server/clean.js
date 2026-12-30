@@ -17,8 +17,6 @@ const count = v => Number.isSafeInteger(v) && v >= 0;
 const timestamp = v => count(v) && v > 0;
 // since：本次扫描开始的时间，扫描期间读到的资料一直有效，不因扫描时间长而重读。
 const fresh = (value, now, since=Infinity) => timestamp(value) && value <= now && (now - value < DAY || value >= since);
-// 作品列表读取方式的版本：旧版会漏作品，那时读到的只能说明“没有停更”。
-const WORKS_REV = 2;
 // 第一页的作品全被对方隐藏时，最多翻到第几页去找看得见的。
 const HIDDEN_PAGES = 5;
 
@@ -146,8 +144,7 @@ function assess(db,sec_uid,edge,rules,now,since) {
   const needsProfile=['zero','fewWorks','banned','canceled','muted','restricted'].some(k=>enabled.has(k)) ||
     enabled.has('inactive') && (yes(previous?.canceled)||yes(previous?.banned));
   const profileDue=()=>needsProfile && (!profileFresh || !Array.isArray(edge.profile_evidence) || (enabled.has('zero')||enabled.has('fewWorks')) && !count(edge.profile_count) && !terminal(user));
-  const worksFresh=fresh(edge.works_checked_at,now,since)&&Array.isArray(edge.recent_posts)&&
-    (edge.works_rev===WORKS_REV||timestamp(edge.visible_post_at)&&now-edge.visible_post_at<=rules.days*DAY);
+  const worksFresh=fresh(edge.works_checked_at,now,since)&&Array.isArray(edge.recent_posts);
   if(!worksFresh)Object.assign(user,{recent_posts:[],works_checked_at:null});
   // 昵称和简介已能判断时不再读作品。
   const needsWorks=()=>enabled.has('inactive')||enabled.has('zero')||(enabled.has('bio')||enabled.has('flattery'))&&rules.stance.scanPosts&&!stanceOf({...user,recent_posts:[]},rules).hit;
@@ -199,7 +196,7 @@ async function detail(ctx,sec_uid,edge,rules,now,since) {
     if(page.items.some(i=>!timestamp(i.created_at))) throw Error('作品缺少发布时间');
     const latest=page.items.length?Math.max(...page.items.map(i=>i.created_at)):null;
     profilePatch.last_post_at=user.last_post_at=edgePatch.visible_post_at=latest;
-    user.works_checked_at=edgePatch.works_checked_at=now;edgePatch.works_rev=WORKS_REV;
+    user.works_checked_at=edgePatch.works_checked_at=now;
     const posts=page.items.map(i=>({aweme_id:i.aweme_id,title:(i.title??'').slice(0,200),created_at:i.created_at}));
     user.recent_posts=edgePatch.recent_posts=posts;
     if(posts.length&&previous?.aweme_count===0)profilePatch.aweme_count=null;
@@ -231,94 +228,6 @@ function settle(k,user,config,now,bio){
   return {status:'done',...(!reasons.length&&unseen(user)?{message:'看不到作品：'+(yes(user.secret)?'私密账户':'对方已隐藏')}:{}),snapshot:{status:reasons.length?'hit':'clear',at:now,
     user:{sec_uid:k,uid:user.uid??null,mutual:user.mutual??null,nickname:user.nickname,avatar:user.avatar,signature:user.signature,last_post_at:user.last_post_at},reasons,evidence}};
 }
-// 旧版读作品会漏，“长期未更新”的命中不可信：没结束的扫描放回待查，已结束的改为未能判断，由用户点“重新检查”。
-const ACTED=`NOT EXISTS(SELECT 1 FROM jobs j JOIN job_items u ON u.job_id=j.id WHERE j.type='unfollow' AND u.target_id=job_items.target_id AND u.status='done' AND json_extract(j.params,'$.scan')=job_items.job_id)
-      AND NOT EXISTS(SELECT 1 FROM cleanup_outcomes o WHERE o.cleanup_id=job_items.job_id AND o.sec_uid=job_items.target_id)`;
-const recount=(db,id)=>db.raw.prepare(`UPDATE jobs SET total=(SELECT COUNT(*) FROM job_items WHERE job_id=jobs.id),done=(SELECT COUNT(*) FROM job_items WHERE job_id=jobs.id AND status IN ('done','skipped')),
-  failed=(SELECT COUNT(*) FROM job_items WHERE job_id=jobs.id AND status='failed') WHERE id=?`).run(id);
-// 把不再可信的人移出这次扫描已经建好、还没执行的取关。
-function dropTargets(db,scan,people,message){
-  if(!people.size) return;
-  for(const u of db.raw.prepare("SELECT id,targets,prepared,status FROM jobs WHERE type='unfollow' AND json_extract(params,'$.scan')=?").all(scan)){
-    const skip=db.raw.prepare("UPDATE job_items SET status='skipped',message=? WHERE job_id=? AND target_id=? AND status IN ('pending','failed') AND COALESCE(message,'') NOT LIKE '执行结果未知%'");
-    for(const k of people) skip.run(message,u.id,k);
-    if(u.prepared) recount(db,u.id);
-    else{
-      const targets=JSON.parse(u.targets).filter(k=>!people.has(k));
-      db.raw.prepare('UPDATE jobs SET targets=? WHERE id=?').run(JSON.stringify(targets),u.id);
-      if(!targets.length&&['queued','paused'].includes(u.status)) db.raw.prepare("UPDATE jobs SET status='canceled',message=? WHERE id=?").run(message,u.id);
-    }
-  }
-}
-// 结果不再可信的人：先移出已建好、还没执行的取关；没结束的扫描放回待查（失败的也一起），已结束的改为未能判断。
-function reopen(db,{id,status},people,message){
-  dropTargets(db,id,people,message);
-  const ended=['done','failed','canceled'].includes(status);
-  const put=db.raw.prepare(ended
-    ? "UPDATE job_items SET status='failed',message=?,snapshot=json_object('status','unknown','sec_uid',target_id,'reasons',json('[]')) WHERE job_id=? AND target_id=?"
-    : "UPDATE job_items SET status='pending',message=NULL,done_at=NULL,snapshot=NULL WHERE job_id=? AND target_id=?");
-  for(const k of people) ended?put.run('未能判断：'+message,id,k):put.run(id,k);
-  const failed=ended?0:db.raw.prepare("UPDATE job_items SET status='pending',message=NULL,done_at=NULL,snapshot=NULL WHERE job_id=? AND status='failed'").run(id).changes;
-  if(!people.size&&!failed) return;
-  recount(db,id);
-  if(people.size&&status==='done') db.raw.prepare("UPDATE jobs SET status='failed' WHERE id=?").run(id);
-}
-const scans=db=>db.raw.prepare("SELECT id,account_id,status,params FROM jobs WHERE type='scan'").all();
-export function recheckOldWorks(db){
-  if(db.raw.prepare('PRAGMA user_version').get().user_version>=1) return;
-  db.tx(()=>{
-    const old=db.raw.prepare(`SELECT target_id FROM job_items WHERE job_id=? AND status='done' AND json_extract(snapshot,'$.status')='hit' AND EXISTS(SELECT 1 FROM json_each(snapshot,'$.evidence') e WHERE json_extract(e.value,'$.code')='inactive')
-      AND ${ACTED}`);
-    for(const job of scans(db)) reopen(db,job,new Set(old.all(job.id).map(r=>r.target_id)),'旧版本漏读了作品，请重新检查');
-    db.raw.exec('PRAGMA user_version=1');
-  });
-}
-// 旧版把禁言当成封禁，也没认出作品全被隐藏的人：前者重读资料，后者用已有资料重新判断。
-export function recheckOldStatus(db){
-  if(db.raw.prepare('PRAGMA user_version').get().user_version>=3) return;
-  db.tx(()=>{
-    const banned=db.raw.prepare(`SELECT target_id FROM job_items WHERE job_id=? AND status='done' AND json_extract(snapshot,'$.status')='hit' AND EXISTS(SELECT 1 FROM json_each(snapshot,'$.evidence') e WHERE json_extract(e.value,'$.code')='banned') AND ${ACTED}`);
-    const clear=db.raw.prepare("SELECT target_id FROM job_items WHERE job_id=? AND status='done' AND json_extract(snapshot,'$.status')='clear'");
-    for(const job of scans(db)){
-      const zero=JSON.parse(job.params).conditions?.includes('zero'), people=new Set(banned.all(job.id).map(r=>r.target_id));
-      if(zero) for(const {target_id:k} of clear.all(job.id)){
-        const edge=db.user_rel.get(job.account_id,'following',k);
-        if(edge?.profile_count>0&&unseen({...edge,aweme_count:edge.profile_count})&&!yes(db.users.get(k)?.secret)) people.add(k);
-      }
-      reopen(db,job,people,'旧版本认错了账号状态，请重新检查');
-    }
-    // 资料里的封禁标记都要重读。
-    db.raw.prepare("UPDATE user_rel SET extra=json_remove(extra,'$.profile_evidence','$.profile_checked_at','$.profile_count') WHERE json_extract(extra,'$.profile_evidence[1]')=1").run();
-    db.raw.prepare('UPDATE users SET banned=NULL,checked_at=NULL WHERE banned=1').run();
-    db.raw.exec('PRAGMA user_version=3');
-  });
-}
-// 性别对立的识别改过后，用依据里的原文重新判断已有的命中，不联网；不再成立的去掉。
-export function recheckOldStance(db){
-  if(db.raw.prepare('PRAGMA user_version').get().user_version>=2) return;
-  db.tx(()=>{
-    const put=db.raw.prepare('UPDATE job_items SET snapshot=? WHERE job_id=? AND target_id=?');
-    for(const {id,params} of db.raw.prepare("SELECT id,params FROM jobs WHERE type='scan'").all()){
-      const p=JSON.parse(params), cleared=new Set();
-      if(!p.conditions?.includes('bio')) continue;
-      const {stance}=compile(p,db.settings.get('keywords')??[]);
-      for(const {target_id:k,snapshot} of db.raw.prepare(`SELECT target_id,snapshot FROM job_items WHERE job_id=? AND status='done' AND json_extract(snapshot,'$.status')='hit' AND ${ACTED}`).all(id)){
-        const s=JSON.parse(snapshot), bio=s.evidence?.find(e=>e.code==='bio');
-        if(!bio?.quotes) continue;
-        const of=source=>bio.quotes.filter(q=>q.source===source), posts=of('post');
-        const found=judge({nickname:of('nickname')[0]?.text,signature:of('signature')[0]?.text,titles:posts.map(q=>q.text)},stance);
-        if(found.hit) bio.quotes=found.quotes.map(({index,...q})=>index==null?q:{...posts[index],...q});
-        else s.evidence=p.mode==='all'?[]:s.evidence.filter(e=>e!==bio);
-        s.reasons=s.evidence.map(e=>e.reason);
-        if(!s.evidence.length){s.status='clear';cleared.add(k);}
-        put.run(JSON.stringify(s),id,k);
-      }
-      dropTargets(db,id,cleared,'重新判断后不再符合清理条件');
-    }
-    db.raw.exec('PRAGMA user_version=2');
-  });
-}
-
 // 关注列表是否还有没读完的同步。
 const syncingFollowing=(db,account)=>syncing(db,account,'following');
 

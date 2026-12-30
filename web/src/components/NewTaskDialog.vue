@@ -14,7 +14,7 @@ const go = (to) => () => router.push(to);
 const MAIN = computed(() => [
   { label: '同步列表', hint: has('sync') ? '正在同步，可再加其他列表' : '关注、粉丝、作品、点赞、收藏、稍后再看', run: () => pickSync() },
   { label: '清理扫描', hint: has('scan') ? '已有扫描，新的会排队' : '按条件找出要取关的人', run: go('/clean?new=1') },
-  { label: '取消收藏已清理的人', hint: '打开一条清理记录，选人后执行', run: go('/clean/history') },
+  { label: '取消已清理的人的喜欢、收藏', hint: '打开一条清理记录，选人后执行', run: go('/clean/history') },
   { label: '导入清理记录', hint: '合并其他电脑导出的结果', run: pickImport },
 ]);
 const LISTS = [

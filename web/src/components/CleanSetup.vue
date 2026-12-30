@@ -35,7 +35,7 @@ const props = defineProps({
 const emit = defineEmits(['start', 'words', 'reset-words']);
 /** 扫描完不审核，直接取关 */
 const direct = defineModel('direct', { type: Boolean });
-/** 取关后取消收藏这些人的作品 */
+/** 取关后取消喜欢、收藏这些人的作品 */
 const uncollect = defineModel('uncollect', { type: Boolean });
 
 /** 句子由文字与参数拼成 */
@@ -47,9 +47,9 @@ const ROWS = [
   { key: 'banned', parts: ['账号被封禁'] },
   { key: 'private', parts: ['私密账户'] },
   { key: 'zero', parts: ['主页无作品'] },
-  { key: 'inactive', parts: ['超过', { param: 'days', label: '未更新天数' }, '天没有更新'] },
+  { key: 'inactive', parts: [{ param: 'days', label: '未更新天数' }, '天未更新'] },
   { key: 'flattery', parts: ['夸捧、迎合女性的言论'] },
-  { key: 'temper', parts: ['简介臭脾气'], tag: '玻璃心、脾气差等' },
+  { key: 'temper', parts: ['简介臭脾气'], tag: '脾气差、会骂人等' },
   { key: 'fewWorks', parts: ['作品少于', { param: 'minWorks', label: '作品数下限' }, '个'] },
   { key: 'lowFollowers', parts: ['粉丝少于', { param: 'minFollowers', label: '粉丝数下限' }, '人'] },
   { key: 'keyword', parts: ['昵称或简介含指定关键词'] },
@@ -166,7 +166,7 @@ const partial = computed(() => props.draft.conditions.some(atLeast));
 
         <div v-if="row.key === 'bio' && has('bio')" class="options rise">
           <SegmentedControl v-model="draft.sensitivity" label="灵敏度" :options="SENSITIVITY" />
-          <UiSwitch v-model="draft.scanPosts">也看近期作品标题<span class="aux">（更慢）</span></UiSwitch>
+          <UiSwitch v-model="draft.scanPosts">扫描近期作品标题<span class="aux">（更慢）</span></UiSwitch>
         </div>
 
         <div v-if="editorShown(row.key)" class="words rise">
@@ -202,7 +202,7 @@ const partial = computed(() => props.draft.conditions.some(atLeast));
         <UiSwitch v-model="draft.alts">同步取关小号</UiSwitch>
       </div>
       <div v-if="!revising" class="line">
-        <UiSwitch v-model="uncollect">同时取消收藏作品</UiSwitch>
+        <UiSwitch v-model="uncollect">同时取消喜欢、收藏</UiSwitch>
       </div>
       <div class="line muted">
         <span>白名单里的人始终保留</span>

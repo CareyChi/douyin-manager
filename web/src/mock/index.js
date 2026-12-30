@@ -414,7 +414,8 @@ function step(job) {
   pushJob(job);
   if (job.type === 'scan' && FINAL.includes(job.status) && job.params.autoUnfollow) autoUnfollow(job);
   if (job.type === 'unfollow' && FINAL.includes(job.status) && job.params.uncollect)
-    createJob({ account: job.account_id, type: 'uncollect', targets: job.items.filter((i) => i.status === 'done').map((i) => i.target_id), params: { authors: true, scan: job.params.scan } });
+    for (const type of ['unlike', 'uncollect'])
+      createJob({ account: job.account_id, type, targets: job.items.filter((i) => i.status === 'done').map((i) => i.target_id), params: { authors: true, scan: job.params.scan } });
 }
 
 /** 扫描完直接取关，与后端 scan 的 finish 一致；重试后再次结束只补新命中的 */
@@ -443,7 +444,7 @@ function createJob({ account, type, targets = [], params = {} }) {
   }
   if (type === 'sync') ids = params.kinds ?? ['following', 'follower', 'work', 'like', 'collect', 'watchlater'];
   if (type === 'folder-create') ids = [params.name];
-  if (type === 'uncollect' && params.authors) ids = items.collect.filter((a) => targets.includes(a.author_sec_uid)).map((a) => a.aweme_id);
+  if (params.authors) ids = items[type === 'unlike' ? 'like' : 'collect'].filter((a) => targets.includes(a.author_sec_uid)).map((a) => a.aweme_id);
   const job = {
     id: `job-${++jobSeq}`,
     account_id: account,
@@ -593,9 +594,12 @@ function handle(method, path, q, body) {
   };
   let m;
   if (path === '/api/cleanups/collected') {
-    const authors = new Map();
-    if (q.account === 'mock-1') for (const a of items.collect) authors.set(a.author_sec_uid, (authors.get(a.author_sec_uid) ?? 0) + 1);
-    return { synced_at: Math.floor(Date.now() / 1000), authors: [...authors] };
+    const of = (kind) => {
+      const authors = new Map();
+      if (q.account === 'mock-1') for (const a of items[kind]) authors.set(a.author_sec_uid, (authors.get(a.author_sec_uid) ?? 0) + 1);
+      return { synced_at: Math.floor(Date.now() / 1000), authors: [...authors] };
+    };
+    return { like: of('like'), collect: of('collect') };
   }
   if (path === '/api/cleanups' || path.startsWith('/api/cleanups/')) return history(method, path, q, body);
   if (path === '/api/health') return { ok: true, app: 'douyin-manager', demo: true };

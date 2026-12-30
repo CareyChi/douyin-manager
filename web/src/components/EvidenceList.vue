@@ -4,13 +4,13 @@ import HighlightText from './HighlightText.vue';
 import { conditionColor, evidenceLabel, evidenceText, SOURCES } from './cleanState.js';
 import { formatDate } from '../format.js';
 
-defineProps({ evidence: { type: Array, required: true } });
+defineProps({ evidence: { type: Array, required: true }, params: Object });
 </script>
 
 <template>
   <dl>
     <div v-for="e in evidence" :key="e.code">
-      <dt><i class="tint" :style="{ background: conditionColor(e.code) }" aria-hidden="true" />{{ evidenceLabel(e) }}</dt>
+      <dt><i class="tint" :style="{ background: conditionColor(e.code) }" aria-hidden="true" />{{ evidenceLabel(e, params) }}</dt>
       <template v-if="e.quotes">
         <dd v-for="(q, i) in e.quotes" :key="i">
           <span class="aux">{{ SOURCES[q.source] }}<template v-if="q.created_at">（{{ formatDate(q.created_at) }}）</template></span>

@@ -1,7 +1,7 @@
 // 把平台响应收窄为本地模型。字段缺失不等同于零，更不能据此清空关系。
 const messages = { login: '请登录账号', disconnected:'浏览器连接已断开，请重新连接', limited: '请求受限', captcha: '需要人工验证，请在浏览器窗口中完成', banned: '账号已封禁', notfound: '账号或内容不存在', failed: '请求失败', 'unknown-write':'写入结果未知，未自动重试，请先在抖音核对' };
 import { unfollowAlts } from './alts.js';
-import { uncollectAuthors } from './uncollect.js';
+import { clearAuthors } from './uncollect.js';
 export class DouyinError extends Error {
   constructor(kind, message = messages[kind]) {
     super(message);
@@ -69,7 +69,8 @@ function userRow(u, detail = false, demo = false) {
   return { sec_uid:id(u.sec_uid), uid:id(u.uid)||undefined, nickname:supplied(u.nickname), avatar:u.avatar_thumb!=null||u.avatar_medium!=null?image(u.avatar_thumb ?? u.avatar_medium,demo):undefined,
     signature:supplied(u.signature), aweme_count:detail ? num(u.aweme_count) : null, follower_count:num(u.follower_count)??undefined,
     verify:enterprise!==undefined||custom!==undefined?enterprise||custom||'':undefined, enterprise:enterprise===undefined?undefined:Boolean(enterprise), commerce:commerce===null?undefined:commerce===1,
-    secret:flag(u.secret), canceled:flag(u.user_canceled), banned:muted || restricted(notice) ? 0 : flag(u.is_ban),
+    secret:flag(u.secret), canceled:flag(u.user_canceled), banned:muted || restricted(notice) ? 0 : [1,18,19].includes(punish?.ban_type) ? 1 : flag(u.is_ban), // 1、18、19 在网页上显示“账号已被封禁”
+   
     muted:muted ? 1 : detail ? 0 : null, notice:detail ? notice : undefined,
     mutual:status === 2 || status === 1 && follower === 1 ? 1 : status===0 || status===4 || status===1 && follower===0 ? 0 : null,
     follow_status:status, follower_status:follower, last_post_at:null, checked_at:detail ? Math.floor(Date.now()/1000) : null };
@@ -222,7 +223,7 @@ function validateWrite(type,p,targets) {
   if(type==='set-visibility' && !Object.hasOwn(visibilityAction,p.visibility)) bad('请选择可见范围');
   if(type==='move-collect') oneId(p.folder_id);
   if(type==='unfollow' && p.protectMutual!=null && typeof p.protectMutual!=='boolean') bad('互关保护值无效');
-  if(type==='unfollow' && p.uncollect!=null && typeof p.uncollect!=='boolean') bad('取消收藏选项无效');
+  if(type==='unfollow' && p.uncollect!=null && typeof p.uncollect!=='boolean') bad('取消喜欢、收藏选项无效');
   if(type==='unfollow' && p.alts!=null && typeof p.alts!=='boolean') bad('取关小号选项无效');
   return type==='folder-create'?['new-folder']:targets;
 }
@@ -271,8 +272,8 @@ async function performWrite(ctx,type,key) {
     }
     catch(e){write.beforeSendError=e;throw e;}
   }})};
-  // 按作者取消收藏不能撤销：作者被重新关注或加入白名单就不处理。
-  const author=type==='uncollect'&&p.authors===true?db.items.get(key)?.author_sec_uid:null;
+  // 按作者取消喜欢、收藏不能撤销：作者被重新关注或加入白名单就不处理。
+  const author=clearAuthors.has(type)&&p.authors===true?db.items.get(key)?.author_sec_uid:null;
   const kept=()=>db.whitelist.has(a,author)?'作者在白名单':db.user_rel.get(a,'following',author)?'已重新关注作者':null;
   const person=['unfollow','follow','remove-follower'].includes(type);
   const protection=type==='unfollow'?(await import('./clean.js')).protectionReason:null;
@@ -399,9 +400,9 @@ async function performWrite(ctx,type,key) {
 export function registerWrites(queue) {
   for(const type of ['unfollow','follow','remove-follower',...Object.keys(relationFor),'folder-create','folder-rename','folder-delete']){
     queue.register(type,{kind:'write',
-      prepare:(ctx,targets)=>type==='uncollect'&&ctx.params.authors===true?uncollectAuthors.prepare(ctx,targets):validateWrite(type,ctx.params,targets),
+      prepare:(ctx,targets)=>clearAuthors.has(type)&&ctx.params.authors===true?clearAuthors.prepare(ctx,type,targets):validateWrite(type,ctx.params,targets),
       run:(ctx,item)=>runWrite(ctx,type,item.target_id),
-      ...(type==='uncollect'?{ready:uncollectAuthors.ready}:{}),
-      ...(type==='unfollow'?{finish:ctx=>{unfollowAlts(queue,ctx);uncollectAuthors.afterUnfollow(queue,ctx);}}:{})});
+      ...(clearAuthors.has(type)?{ready:clearAuthors.ready}:{}),
+      ...(type==='unfollow'?{finish:ctx=>{unfollowAlts(queue,ctx);clearAuthors.afterUnfollow(queue,ctx);}}:{})});
   }
 }

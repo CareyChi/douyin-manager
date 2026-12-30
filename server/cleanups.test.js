@@ -264,11 +264,11 @@ test('再次导入同一次扫描：逐人保留较晚的结果，重复导入�
 });
 test('连带取消收藏在重试后只补新取关的人，之前的人重新收藏的不动',async t=>{
   const db=openDb(':memory:');t.after(()=>db.close());const made=[],queue={create:j=>made.push(j)};
-  db.accounts.put({id:'a',mode:'profile',sec_uid:'me'});db.markSynced('a','collect',Math.floor(Date.now()/1000));
+  db.accounts.put({id:'a',mode:'profile',sec_uid:'me'});for(const k of ['like','collect'])db.markSynced('a',k,Math.floor(Date.now()/1000));
   for(const k of ['x','y']){db.users.put({sec_uid:k,nickname:k});db.items.put({aweme_id:'i'+k,type:0,author_sec_uid:k});db.item_rel.put({account_id:'a',kind:'collect',aweme_id:'i'+k});}
   db.jobs.put({id:'u',account_id:'a',type:'unfollow',params:{uncollect:true,scan:'s'},created_at:1,status:'failed'});
   db.job_items.put({job_id:'u',target_id:'x',status:'done'});db.job_items.put({job_id:'u',target_id:'y',status:'failed'});
-  const {uncollectAuthors}=await import('./uncollect.js'),run=()=>uncollectAuthors.afterUnfollow(queue,{db,account:'a',jobId:'u',params:{uncollect:true,scan:'s'}});
+  const {clearAuthors}=await import('./uncollect.js'),run=()=>clearAuthors.afterUnfollow(queue,{db,account:'a',jobId:'u',params:{uncollect:true,scan:'s'}});
   run();assert.deepEqual(made[0].targets,['x']);
   db.jobs.put({id:'c',account_id:'a',type:'uncollect',params:made[0].params,targets:made[0].targets,created_at:2,status:'canceled'});
   run();assert.equal(made.length,1);
@@ -308,7 +308,7 @@ test('再次导入更完整的扫描：补上没查成的人，已有结果与�
   const less=structuredClone(more);less.records[0].finished_at=100;const gone=less.records[0].hits_list.pop();less.records[0].dots=less.records[0].dots.filter(x=>x[0]!==gone.sec_uid);
   assert.equal(importCleanups(b,less).merged,0);assert.equal(cleanupDetail(b,scan).hits,d.hits);
 });
-test('取消收藏：取关后自动执行，也可随时从记录执行；没同步过收藏先同步，只处理真正取关且未重新关注的人',async t=>{
+test('取消喜欢、收藏：取关后自动执行，也可随时从记录执行；没同步过收藏先同步，只处理真正取关且未重新关注的人',async t=>{
   const db=openDb(':memory:'),w=createDemoWorld('three'),s=demoSession({world:w}),a='acc';
   const q=createQueue({db,demo:true,getSession:async()=>s});registerClean(q);registerWrites(q);registerSync(q);
   t.after(async()=>{await q.close();await s.close();db.close();});
@@ -316,7 +316,8 @@ test('取消收藏：取关后自动执行，也可随时从记录执行；没�
   const authorOf=k=>w.items.get(k).author.sec_uid,following=[...w.following];
   const [one,two,three]=following;const keys=[...w.collect];
   keys.forEach((k,i)=>{w.items.set(k,{...w.items.get(k),author:{sec_uid:[one,two,three,'nobody'][i%4],nickname:'作者'}});});
-  const count=k=>[...w.collect].filter(x=>authorOf(x)===k).length,before=w.collect.size;
+  [...w.like].filter(k=>!w.collect.has(k)).forEach((k,i)=>{w.items.set(k,{...w.items.get(k),author:{sec_uid:[one,two,three,'nobody'][i%4],nickname:'作者'}});});
+  const liked=k=>[...w.like].filter(x=>authorOf(x)===k).length,count=k=>[...w.collect].filter(x=>authorOf(x)===k).length,before=w.collect.size;
   const idle=async()=>{for(let i=0;i<2000;i++){if(!q.list({limit:99}).rows.some(j=>['queued','running'].includes(j.status)))return;await sleep(5);}assert.fail('超时');};
   for(const k of [one,two,three]){db.users.put({sec_uid:k,uid:w.people.get(k).uid,nickname:k});db.user_rel.put({account_id:a,kind:'following',sec_uid:k,mutual:false});}
   db.markSynced(a,'following',Math.floor(Date.now()/1000));db.whitelist.set(a,three,true);
@@ -324,22 +325,23 @@ test('取消收藏：取关后自动执行，也可随时从记录执行；没�
   for(const k of [one,two,three])db.job_items.put({job_id:'s1',target_id:k,status:'done',done_at:2,snapshot:{status:'hit',user:{sec_uid:k,nickname:k},reasons:[],evidence:[]}});
   assert.throws(()=>startCleanupUncollect(db,q,'s1',{account:a,targets:[one]}),e=>e.status===409);
   startCleanupUnfollow(db,q,'s1',{account:a,targets:[one],protectMutual:false,uncollect:true});await idle();
-  assert(!w.following.has(one));assert.equal(count(one),0);assert(count(two)>0);assert.equal(w.collect.size,before-Math.ceil(before/4));
+  assert(!w.following.has(one));assert.equal(count(one),0);assert.equal(liked(one),0);assert(count(two)>0&&liked(two)>0&&liked(three)>0);assert.equal(w.collect.size,before-Math.ceil(before/4));
   assert.deepEqual(q.list({limit:99}).rows.filter(j=>j.type==='sync').length,1);
   // 不勾选时不动收藏；之后从记录里执行
   startCleanupUnfollow(db,q,'s1',{account:a,targets:[two],protectMutual:false});await idle();assert(count(two)>0);
   assert.throws(()=>startCleanupUncollect(db,q,'s1',{account:a,targets:[one]}),/没有这些人的作品/);
   assert.throws(()=>startCleanupUncollect(db,q,'s1',{account:a,targets:[two,three]}),e=>e.status===409);
-  assert.equal(new Map(collectedAuthors(db,a).authors).get(two),count(two));
+  assert.equal(new Map(collectedAuthors(db,a).collect.authors).get(two),count(two));assert.equal(new Map(collectedAuthors(db,a).like.authors).get(two),liked(two));
   assert.equal(q.list({limit:99}).rows.find(j=>j.type==='uncollect').params.run!=null,true);
   // 已加白名单的不接受；在手机上重新关注、本机还不知道的，执行时向抖音核对后跳过
   db.whitelist.set(a,two,true);assert.throws(()=>startCleanupUncollect(db,q,'s1',{account:a,targets:[two]}),/白名单/);db.whitelist.set(a,two,false);
   const kept=count(two);w.following.add(two);startCleanupUncollect(db,q,'s1',{account:a,targets:[two]});await idle();
   assert.equal(count(two),kept);assert(q.get(q.list({limit:1}).rows[0].id).items.every(i=>i.status==='skipped'));w.following.delete(two);
   // 收藏过期前建的任务，暂停很久后继续也能开始
-  const n=count(three),late=startCleanupUncollect(db,q,'s1',{account:a,targets:[one,two]});q.pause(late.id);
-  db.raw.prepare('UPDATE jobs SET created_at=created_at-90000 WHERE id=?').run(late.id);db.raw.prepare("UPDATE list_syncs SET synced_at=synced_at-90100 WHERE kind='collect'").run();
-  q.resume(late.id);await idle();
-  assert.equal(count(two),0);assert.equal(count(three),n);
+  const n=count(three),late=startCleanupUncollect(db,q,'s1',{account:a,targets:[one,two]});
+  const both=q.list({limit:2}).rows.map(j=>j.id);assert(both.includes(late.id));for(const id of both)q.pause(id);
+  db.raw.prepare('UPDATE jobs SET created_at=created_at-90000 WHERE id IN (?,?)').run(...both);db.raw.prepare("UPDATE list_syncs SET synced_at=synced_at-90100 WHERE kind IN ('like','collect')").run();
+  for(const id of both)q.resume(id);await idle();
+  assert.equal(count(two),0);assert.equal(liked(two),0);assert.equal(count(three),n);
   assert(q.list({limit:99}).rows.every(j=>j.status==='done'),JSON.stringify(q.list({limit:99}).rows));
 });

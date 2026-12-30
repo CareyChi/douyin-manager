@@ -306,7 +306,7 @@ export function mockHistory({ accounts, jobs, seeds, conditions, HttpError, crea
       return createJob({ account, type: 'unfollow', targets, params: { protectMutual, scan: key, ...(uncollect ? { uncollect } : {}) } });
     }
     const undo = new RegExp('^/api/cleanups/([^/]+)/uncollect$').exec(path);
-    if (method === 'POST' && undo) return createJob({ account: body.account, type: 'uncollect', targets: body.targets, params: { authors: true, scan: decodeURIComponent(undo[1]) } });
+    if (method === 'POST' && undo) return ['unlike', 'uncollect'].map((type) => createJob({ account: body.account, type, targets: body.targets, params: { authors: true, scan: decodeURIComponent(undo[1]) } }))[0];
     const key = decodeURIComponent(path.slice('/api/cleanups/'.length));
     const scan = jobsAll().find((j) => j.type === 'scan' && j.id === key);
     if (method === 'DELETE' && scan) throw new HttpError(409, '本机清理记录不能删除');

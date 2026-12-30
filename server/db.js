@@ -1,4 +1,8 @@
+import { renameSync, rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+
+// 数据库结构的版本，改表结构时加 1：打开旧库会先备份再更新。
+const SCHEMA_VERSION = 4;
 
 const schema = `
 CREATE TABLE IF NOT EXISTS accounts (
@@ -67,10 +71,19 @@ function decode(row) {
   return {...JSON.parse(row.extra || '{}'),...JSON.parse(row.rel_extra || '{}'),...out};
 }
 
+// 只留最近一份备份；写完整后才替换上一份。失败时报错，不更新数据库。
+function backup(raw,file){
+  const to=file.replace(/\.db$/,'')+'.backup.db', temp=to+'.tmp';
+  rmSync(temp,{force:true});
+  raw.prepare('VACUUM INTO ?').run(temp);
+  renameSync(temp,to);
+}
 export function openDb(file) {
   const raw = new DatabaseSync(file);
   raw.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000;');
   try {
+    const outdated=raw.prepare('PRAGMA user_version').get().user_version<SCHEMA_VERSION;
+    if(outdated&&raw.prepare("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").get()) backup(raw,file);
     raw.exec(schema);
     // 每个列表最近一次完整同步的时间。老库只在完整同步后写入列表，可由行上的时间得出。
     if(!raw.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='list_syncs'").get())
@@ -86,6 +99,7 @@ export function openDb(file) {
     // 老库如有重复身份，保留原数据并报告，不自动合并或删除账号。
     if(raw.prepare("SELECT 1 FROM accounts WHERE sec_uid IS NOT NULL AND sec_uid<>'' GROUP BY sec_uid HAVING count(*)>1 LIMIT 1").get())throw Error('数据库存在重复绑定的抖音账号，请先核对并处理重复身份');
     raw.exec("CREATE UNIQUE INDEX IF NOT EXISTS ux_accounts_sec_uid ON accounts(sec_uid) WHERE sec_uid IS NOT NULL AND sec_uid<>''");
+    if(outdated) raw.exec(`PRAGMA user_version=${SCHEMA_VERSION}`);
   }catch(e){raw.close();throw e;}
   const sql = new Map();
   const stmt = q => { if(!sql.has(q)) { if(sql.size>=256) sql.clear(); sql.set(q,raw.prepare(q)); } return sql.get(q); };

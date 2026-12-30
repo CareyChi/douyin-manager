@@ -1,15 +1,17 @@
 <script setup>
 // 时间线上的一段任务
 import { computed } from 'vue';
-import { ChevronDown } from '@lucide/vue';
+import { useRouter } from 'vue-router';
+import { ChevronDown, History } from '@lucide/vue';
 import AnimatedNumber from './AnimatedNumber.vue';
 import JobControls from './JobControls.vue';
 import JobItems from './JobItems.vue';
 import ProgressBar from './ProgressBar.vue';
 import SyncProgress from './SyncProgress.vue';
+import UiButton from './UiButton.vue';
 import { jobLabel, formatDuration } from '../format.js';
 import { ACTIVE, formatTime, jobStatus, syncProgress, timeLeft } from './jobUtils.js';
-import { activeJobs } from '../stores.js';
+import { accounts, activeJobs } from '../stores.js';
 import { useJobResults } from './jobResults.js';
 
 const props = defineProps({
@@ -32,6 +34,16 @@ const label = computed(() => jobLabel(props.job));
 const handled = computed(() => props.job.done + props.job.failed);
 const spent = computed(() => (props.job.finished_at ? formatDuration(props.job.finished_at - props.job.created_at) : ''));
 const left = computed(() => timeLeft(props.job, props.now));
+
+const router = useRouter();
+/** 扫描的结果页：进行中的在清理页，结束的在清理记录；从扫描发起的取关回到那次扫描。只能看当前账号的 */
+const replay = computed(() => {
+  const { id, type, params, account_id } = props.job;
+  if (account_id !== accounts.currentId) return null;
+  if (type === 'scan' && active.value) return { label: '查看扫描', to: '/clean' };
+  const scan = type === 'scan' ? handled.value && id : type === 'unfollow' && params?.scan;
+  return scan ? { label: '清理回看', to: `/clean/history/${scan}` } : null;
+});
 </script>
 
 <template>
@@ -54,7 +66,9 @@ const left = computed(() => timeLeft(props.job, props.now));
     <p v-if="job.status === 'failed' && !job.total && job.message" class="message">{{ job.message }}</p>
     <SyncProgress v-if="active && progress && (job.type === 'sync' || !job.total)" class="progress lists" :progress="progress" :paused="job.status !== 'running'" />
     <ProgressBar v-else-if="active" class="progress" :value="handled" :max="job.total" :paused="job.status !== 'running'" :label="label" />
-    <JobControls class="actions" :job="job" :now="now" />
+    <JobControls class="actions" :job="job" :now="now">
+      <UiButton v-if="replay" size="sm" :icon="History" @click="router.push(replay.to)">{{ replay.label }}</UiButton>
+    </JobControls>
     <div v-if="open" class="detail rise">
       <JobItems :job="job" :now="now" :items="items" :error="error" @retry-load="reload" @selectable="$emit('selectable', $event)" />
     </div>

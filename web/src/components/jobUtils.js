@@ -3,10 +3,11 @@ import { JOB_STATUS } from '../format.js';
 
 export const ITEM_STATUS = { pending: '等待', running: '进行中', done: '成功', skipped: '跳过', failed: '失败', canceled: '已取消' };
 
-/** 状态文字。按作者取消收藏的任务要等收藏同步完；同步失败或取消后需要用户重新同步 */
+/** 状态文字。按作者取消喜欢、收藏的任务要等对应列表同步完；同步失败或取消后需要用户重新同步 */
 export function jobStatus(job, active) {
   if (job.status === 'queued' && job.waiting && job.params?.authors) {
-    return active.some((j) => j.type === 'sync' && j.account_id === job.account_id && j.params?.kinds?.includes('collect')) ? '等收藏同步完' : '请重新同步收藏';
+    const [kind, name] = job.type === 'unlike' ? ['like', '点赞'] : ['collect', '收藏'];
+    return active.some((j) => j.type === 'sync' && j.account_id === job.account_id && j.params?.kinds?.includes(kind)) ? `等${name}同步完` : `请重新同步${name}`;
   }
   return JOB_STATUS[job.status];
 }

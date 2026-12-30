@@ -74,7 +74,7 @@ const markLabel = { clear: '未命中', protected: '已保护', todo: '未检查
 const dotStatus = computed(() => new Map(dots.value));
 function describe(id) {
   const u = picks.value.get(id);
-  return u ? [u.nickname, u.evidence[0] && evidenceLabel(u.evidence[0]), outcomes[u.outcome]].filter(Boolean).join(' · ') : unknown.value.get(id)?.nickname ?? markLabel[dotStatus.value.get(id)] ?? '';
+  return u ? [u.nickname, u.evidence[0] && evidenceLabel(u.evidence[0], record.value.params), outcomes[u.outcome]].filter(Boolean).join(' · ') : unknown.value.get(id)?.nickname ?? markLabel[dotStatus.value.get(id)] ?? '';
 }
 const canOpen = id => !external.value && Boolean(owner.value) && (picks.value.has(id) || unknown.value.has(id));
 function dot(id) {
@@ -84,8 +84,7 @@ const parameters = computed(() => {
   const r = record.value, p = r?.params;
   if (!p) return [];
   const out = [r.mode === 'all' ? '同时满足' : '满足任一', p.protectMutual ? '保护互关' : '不保护互关'];
-  if (r.conditions.includes('inactive')) out.push('未更新超过 ' + p.days + ' 天');
-  if (r.conditions.includes('bio')) out.push('灵敏度：' + ({ strict:'只找明显的', standard:'标准', broad:'尽量多找', high:'尽量多找', low:'只找明显的' }[p.sensitivity] ?? p.sensitivity), p.scanPosts ? '检查作品标题' : '不查作品标题');
+  if (r.conditions.includes('bio')) out.push('灵敏度：' + ({ strict:'只找明显的', standard:'标准', broad:'尽量多找', high:'尽量多找', low:'只找明显的' }[p.sensitivity] ?? p.sensitivity), p.scanPosts ? '扫描作品标题' : '不扫描作品标题');
   if (r.conditions.includes('keyword')) out.push('关键词：' + (p.customKeywords?.join('、') || '无'));
   return out;
 });
@@ -241,7 +240,7 @@ function refollow() {
 function exitAudit() {
   auditing.value = false; selection.clear(); condition.value = outcome.value = 'all';
 }
-// 不会恢复成已收藏，所以确认框写明条数；提交时后端再核对名单仍是已取关。
+// 不会恢复成已喜欢、已收藏，所以确认框写明条数；提交时后端再核对名单仍是已取关。
 async function uncollect() {
   if (!canFollow.value || !eligible.value.length || !selection.size) return;
   await withBusy(async valid => {
@@ -259,9 +258,9 @@ async function uncollect() {
     });
     const { count, synced, text } = await collectedOf(accountId, targets);
     if (!valid() || !guard.current()) return;
-    if (synced && !count) { toast('收藏里没有这些人的作品'); return; }
-    const facts = [['账号', account.value.nickname], ['人数', formatNumber(targets.length) + ' 人'], ['收藏', text], ...(kept ? [['跳过白名单', formatNumber(kept) + ' 人']] : [])];
-    await guard.run(list => confirm({ title:'取消收藏他们的作品', message:'取消后不能一键恢复。执行前会逐个核对，已重新关注的人不处理。', facts, people:list, confirmText:'取消收藏', danger:true }), async () => {
+    if (synced && !count) { toast('喜欢和收藏里没有这些人的作品'); return; }
+    const facts = [['账号', account.value.nickname], ['人数', formatNumber(targets.length) + ' 人'], ['喜欢、收藏', text], ...(kept ? [['跳过白名单', formatNumber(kept) + ' 人']] : [])];
+    await guard.run(list => confirm({ title:'取消喜欢、收藏他们的作品', message:'取消后不能一键恢复。执行前会逐个核对，已重新关注的人不处理。', facts, people:list, confirmText:'取消喜欢、收藏', danger:true }), async () => {
       await startCleanupUncollect(saved.id, { account:accountId, targets });
       if (valid()) { selection.clear(); toast('已加入任务'); }
     });
@@ -313,7 +312,7 @@ async function unfollow() {
     const extra = withAlts ? altsFor(await loadAlts(accountId), targets, hits.value, keep) : [];
     if (!valid() || !guard.current()) return;
     const facts = [['账号',account.value.nickname],['人数',formatNumber(targets.length)+' 人'],...(extra.length ? [altFact(extra)] : []),['预计用时',formatDuration(estimateWrite(targets.length+extra.length,settings))]];
-    if (also) facts.push(['收藏', (await collectedOf(accountId, targets)).text]);
+    if (also) facts.push(['喜欢、收藏', (await collectedOf(accountId, targets)).text]);
     if (!valid() || !guard.current()) return;
     if (saved.imported) facts.push(['记录来源','导入的记录'],['扫描时间',stamp(saved.created_at)]);
     await guard.run(people => confirm({title:'取关 '+formatNumber(people.length)+' 人',facts,people,confirmText:'取关',danger:true}), async () => {
@@ -329,7 +328,7 @@ const unselected = computed(() => eligible.value.filter(u => !selection.has(u.se
 const hidden = computed(() => canFollow.value ? selection.size - (eligible.value.length - unselected.value) : 0);
 const actions = computed(() => condition.value === 'unknown' || run.value ? [] : auditing.value && selection.size ? [{key:'unfollow',label:'取关 '+formatNumber(selection.size)+' 人',icon:UserMinus,danger:true,disabled:busy.value,run:unfollow}]
   : !run.value && canFollow.value && selection.size ? [{key:'refollow', label:'重新关注 ' + selection.size + ' 人',icon:UserPlus, disabled:busy.value, run:refollow},
-    {key:'uncollect', label:'取消收藏他们的作品',icon:BookmarkX, danger:true, disabled:busy.value, run:uncollect}] : []);
+    {key:'uncollect', label:'取消喜欢、收藏他们的作品',icon:BookmarkX, danger:true, disabled:busy.value, run:uncollect}] : []);
 </script>
 
 <template>
@@ -379,7 +378,7 @@ const actions = computed(() => condition.value === 'unknown' || run.value ? [] :
         </div>
         <div class="review-panel">
           <div class="filters">
-            <span v-if="auditing" class="checks"><label><input type="checkbox" v-model="protectMutual"> 保留互相关注的人</label><label><input type="checkbox" v-model="alsoAlts"> 同步取关小号</label><label><input type="checkbox" v-model="alsoUncollect"> 同时取消收藏作品</label></span>
+            <span v-if="auditing" class="checks"><label><input type="checkbox" v-model="protectMutual"> 保留互相关注的人</label><label><input type="checkbox" v-model="alsoAlts"> 同步取关小号</label><label><input type="checkbox" v-model="alsoUncollect"> 同时取消喜欢、收藏</label></span>
             <label v-else>执行结果 <select v-model="outcome" :disabled="condition === 'unknown'"><option value="all">全部结果</option><option v-for="(label,key) in outcomes" :key="key" :value="key">{{ label }}</option></select></label>
             <span v-if="auditing" class="aux">已选 {{ formatNumber(selection.size) }} 人，可按原因筛选后调整</span>
           </div>

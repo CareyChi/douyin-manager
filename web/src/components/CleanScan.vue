@@ -95,7 +95,7 @@ const resumeIn = computed(() => {
     <div class="options">
       <UiSwitch :disabled="changing" :model-value="Boolean(job.params.autoUnfollow)" @update:model-value="$emit('change', { autoUnfollow: $event })">扫描完直接取关</UiSwitch>
       <UiSwitch :disabled="changing" :model-value="job.params.alts !== false" @update:model-value="$emit('change', { alts: $event })">同步取关小号</UiSwitch>
-      <UiSwitch :disabled="changing" :model-value="Boolean(job.params.uncollect)" @update:model-value="$emit('change', { uncollect: $event })">同时取消收藏作品</UiSwitch>
+      <UiSwitch :disabled="changing" :model-value="Boolean(job.params.uncollect)" @update:model-value="$emit('change', { uncollect: $event })">同时取消喜欢、收藏</UiSwitch>
     </div>
 
     <TransitionGroup tag="ul" name="list" class="feed">
@@ -105,7 +105,7 @@ const resumeIn = computed(() => {
         </button>
         <span class="who">
           <strong class="ellipsis opens" @click="openUser(u, { list: hits, from: $event.currentTarget })">{{ u.nickname }}</strong>
-          <span class="aux ellipsis">{{ u.evidence.length ? evidenceLabel(u.evidence[0]) : '' }}</span>
+          <span class="aux ellipsis">{{ u.evidence.length ? evidenceLabel(u.evidence[0], job.params) : '' }}</span>
         </span>
       </li>
     </TransitionGroup>

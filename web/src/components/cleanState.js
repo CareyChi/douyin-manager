@@ -25,13 +25,19 @@ export const CONDITIONS = {
   keyword: { reason: '命中自定义关键词', short: '关键词' },
 };
 
-/** 取关前说明会连带取消多少收藏。count 为 0 且 synced 时没有可取消的 */
+/** 取关前说明会连带取消多少喜欢、收藏。count 为 0 且 synced 时没有可取消的 */
 export async function collectedOf(account, ids) {
-  const { synced_at, authors } = await api.collectedAuthors(account);
   const chosen = new Set(ids);
-  const count = authors.reduce((n, [id, c]) => n + (chosen.has(id) ? c : 0), 0);
-  const synced = Date.now() / 1000 - (synced_at ?? 0) < DAY;
-  const text = synced ? (count ? `取消他们的 ${formatNumber(count)} 条作品` : '没有他们的作品') : `先同步收藏，再取消他们的作品${count ? `（已知 ${formatNumber(count)} 条）` : ''}`;
+  const lists = Object.entries(await api.collectedAuthors(account)).map(([kind, { synced_at, authors }]) => ({
+    label: kind === 'like' ? '喜欢' : '收藏',
+    synced: Date.now() / 1000 - (synced_at ?? 0) < DAY,
+    n: authors.reduce((sum, [id, c]) => sum + (chosen.has(id) ? c : 0), 0),
+  }));
+  const count = lists.reduce((sum, l) => sum + l.n, 0);
+  const stale = lists.filter((l) => !l.synced);
+  const synced = !stale.length;
+  const known = lists.filter((l) => l.n).map((l) => `${formatNumber(l.n)} 条${l.label}`).join('、');
+  const text = synced ? (count ? `取消他们的 ${known}` : '没有他们的作品') : `先同步${stale.map((l) => l.label).join('、')}列表，再取消他们的作品${count ? `（已知 ${known}）` : ''}`;
   return { count, synced, text };
 }
 
@@ -46,7 +52,7 @@ export const altFact = (list) => ['小号', `同步取关 ${formatNumber(list.le
 
 const ORDER = Object.keys(CONDITIONS);
 export const conditionColor = (key) => `var(--c-${key})`;
-/** 依据按优先级排列；旧版本的结果没有排过 */
+/** 依据按优先级排列 */
 export const ranked = (evidence) => [...evidence].sort((a, b) => ORDER.indexOf(a.code) - ORDER.indexOf(b.code));
 export const codesOf = (user) => user.evidence.map((e) => e.code);
 /** 命中的分类：每人只归一类，决定计数、筛选和颜色 */
@@ -64,13 +70,15 @@ export function tally(codeLists, conditions) {
   return ORDER.filter((key) => conditions.includes(key)).map((key) => ({ key, count: count.get(key) ?? 0 }));
 }
 
-/** 条件名称；粉丝少、作品少的带上阈值 */
+/** 条件名称；未更新、粉丝少、作品少的带上设置的数字 */
 export const conditionLabel = (key, params) => {
   if (key === 'lowFollowers' && params?.minFollowers != null) return `粉丝少于${params.minFollowers}`;
+  if (key === 'inactive' && params) return `${params.days ?? 90}天未更新`;
   if (key === 'fewWorks' && params) return `作品少于${params.minWorks ?? 50}`;
   return CONDITIONS[key].short;
 };
-export const evidenceLabel = (e) => conditionLabel(e.code, { minFollowers: e.threshold, minWorks: e.threshold });
+/** params：这次扫描的条件设置 */
+export const evidenceLabel = (e, params) => conditionLabel(e.code, e.threshold == null ? params : { minFollowers: e.threshold, minWorks: e.threshold });
 export const SOURCES = { nickname: '昵称', signature: '简介', post: '作品标题' };
 /** 不引用原文的依据，用一句话说明 */
 export function evidenceText(e) {
@@ -121,7 +129,7 @@ export function rulesChanged(before, after) {
 }
 /** 一句话说明条件，用于确认框 */
 export function ruleText(p) {
-  const extra = { inactive: ` ${p.days ?? 90} 天`, bio: p.keywords?.length ? `（补充词 ${p.keywords.length}）` : '', keyword: `（${p.customKeywords?.join('、')}）` };
+  const extra = { bio: p.keywords?.length ? `（补充词 ${p.keywords.length}）` : '', keyword: `（${p.customKeywords?.join('、')}）` };
   return p.conditions.map((k) => conditionLabel(k, p) + (extra[k] ?? '')).join(p.mode === 'all' ? ' 且 ' : '、') + (p.protectMutual === false ? '，不保留互关' : '，保留互关');
 }
 
@@ -148,7 +156,7 @@ export function previewer({ days, minFollowers, minWorks, bioHits, flatteryHits,
     flattery: (u) => flatteryHits.has(u.sec_uid),
     temper: (u) => temperHits.has(u.sec_uid),
     // 作品全被隐藏的，主页同样显示 0
-    zero: (u) => u.aweme_count === 0 || (u.aweme_count > 0 && !u.secret && u.works_rev === 2 && u.recent_posts?.length === 0),
+    zero: (u) => u.aweme_count === 0 || (u.aweme_count > 0 && !u.secret && u.recent_posts?.length === 0),
     inactive: (u) => u.aweme_count !== 0 && u.last_post_at > 0 && now - u.last_post_at > days * DAY,
     fewWorks: (u) => u.aweme_count != null && u.aweme_count < minWorks,
     muted: (u) => Boolean(u.muted),
@@ -178,8 +186,7 @@ export function estimateScan(people, { conditions, days, protectMutual, scanPost
     if (u.whitelisted || (protectMutual && u.mutual)) continue;
     const cached = fresh(u.profile_checked_at);
     const terminal = Boolean(u.canceled || u.banned);
-    // 旧版读作品会漏，那时读到的只能说明“没有停更”
-    const worksKept = fresh(u.works_checked_at) && Array.isArray(u.recent_posts) && (u.works_rev === 2 || now - (u.last_post_at ?? 0) <= days * DAY);
+    const worksKept = fresh(u.works_checked_at) && Array.isArray(u.recent_posts);
     const count = cached ? u.aweme_count : null;
     const needsProfile = ['zero', 'fewWorks', 'banned', 'canceled', 'muted', 'restricted'].some(has) || (has('inactive') && terminal);
     const profile = needsProfile && (!cached || !Array.isArray(u.profile_evidence) || ((has('zero') || has('fewWorks')) && count == null && !terminal));
@@ -223,14 +230,8 @@ const PRESET = ['canceled', 'muted', 'restricted', 'banned'];
 /** 每个账号记住：所选条件、当前与看过的扫描和取关任务、取消勾选的人 */
 export function loadSaved(accountId) {
   const stored = JSON.parse(localStorage.getItem(`clean:${accountId}`) ?? 'null');
-  // 旧版没有默认勾选：给记住的选择补一次，之后以用户的勾选为准。“同时满足”时多勾会筛不出人，不补。
-  if (stored && !stored.preset) {
-    if (stored.mode !== 'all') stored.conditions = [...new Set([...PRESET, ...stored.conditions])];
-    stored.preset = true;
-  }
   return {
     conditions: [...PRESET],
-    preset: true,
     mode: 'any',
     days: 90,
     sensitivity: 'standard',

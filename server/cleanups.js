@@ -1,4 +1,4 @@
-import { uncollectAuthors } from './uncollect.js';
+import { clearAuthors } from './uncollect.js';
 // 导入只保存审核快照；只有用户显式确认后才创建操作任务。
 const final = ['done','failed','canceled'];
 const marks = ['hit','clear','protected','failed','todo'];
@@ -353,10 +353,11 @@ export function importCleanups(db,file){
     return {added:ids.length,merged,skipped,ids,whitelisted};
   });
 }
-// 本机收藏里每个作者的作品数，用于取关前说明会取消多少收藏。
+// 本机喜欢、收藏里每个作者的作品数，用于取关前说明会取消多少。
 export function collectedAuthors(db,account){
-  return {synced_at:db.syncedAt(account,'collect'),authors:db.raw.prepare(`SELECT i.author_sec_uid AS id,count(*) AS n FROM item_rel r JOIN items i ON i.aweme_id=r.aweme_id
-    WHERE r.account_id=? AND r.kind='collect' AND i.author_sec_uid!='' GROUP BY i.author_sec_uid`).all(account).map(r=>[r.id,r.n])};
+  const of=kind=>({synced_at:db.syncedAt(account,kind),authors:db.raw.prepare(`SELECT i.author_sec_uid AS id,count(*) AS n FROM item_rel r JOIN items i ON i.aweme_id=r.aweme_id
+    WHERE r.account_id=? AND r.kind=? AND i.author_sec_uid!='' GROUP BY i.author_sec_uid`).all(account,kind).map(r=>[r.id,r.n])});
+  return {like:of('like'),collect:of('collect')};
 }
 const peopleList=v=>Array.isArray(v)&&v.length>0&&v.length<=20000&&v.every(k=>typeof k==='string')&&new Set(v).size===v.length;
 // 原电脑取关的人在本机没有取关任务，重新关注按记录关联。
@@ -390,19 +391,19 @@ export function startCleanupUnfollow(db,queue,id,body){
     return queue.create({account,type:'unfollow',targets,params:{protectMutual,scan:id,...(uncollect?{uncollect}:{}),...(alts?{alts}:{})}});
   });
 }
-// 随时为记录里已取关的人取消收藏他们的作品。
+// 随时为记录里已取关的人取消喜欢、收藏他们的作品。
 export function startCleanupUncollect(db,queue,id,body){
   const {account,targets}=obj(body);
-  if(typeof account!=='string'||!peopleList(targets))throw error('取消收藏名单无效');
+  if(typeof account!=='string'||!peopleList(targets))throw error('取消喜欢、收藏名单无效');
   const r=cleanupDetail(db,id),owner=db.accounts.get(account);
   if(!owner?.sec_uid||owner.sec_uid!==r.account.sec_uid)throw error('账号与清理记录不一致',409);
   const done=new Set(r.hits_list.filter(h=>h.outcome==='done').map(h=>h.sec_uid));
   if(targets.some(k=>!done.has(k)))throw error('名单已变化，含记录外或当前不是已取关的人，请重新核对',409);
   const white=new Set(r.whitelist.map(w=>w.sec_uid));
   if(targets.some(k=>white.has(k)))throw error('名单里有白名单用户，请重新核对',409);
-  const job=uncollectAuthors.start(db,queue,{account,authors:targets,scan:id});
-  if(!job)throw error('收藏里没有这些人的作品',409);
-  return job;
+  const jobs=clearAuthors.start(db,queue,{account,authorsOf:()=>targets,scan:id});
+  if(!jobs.length)throw error('喜欢和收藏里没有这些人的作品',409);
+  return jobs[0];
 }
 export function deleteCleanup(db,id){
   if(db.raw.prepare("SELECT 1 FROM jobs WHERE id=? AND type='scan'").get(id))throw error('本机清理记录不能删除',409);
