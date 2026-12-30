@@ -248,8 +248,8 @@ test('登录换人未发出的取关不占每日次数，恢复后可继续',asy
 
 function portableScan(db,owner,rows) {
   const id='foreign-scan',hits_list=rows.map(([sec_uid,uid,mutual])=>({
-    sec_uid,uid,mutual,nickname:'模拟',avatar:'',signature:'',last_post_at:null,reasons:['私密账号'],
-    evidence:[{code:'private',reason:'私密账号',detail:'模拟'}],outcome:'kept',message:'',done_at:null,run:null,
+    sec_uid,uid,mutual,nickname:'模拟',avatar:'',signature:'',last_post_at:null,reasons:['私密账户'],
+    evidence:[{code:'private',reason:'私密账户',detail:'模拟'}],outcome:'kept',message:'',done_at:null,run:null,
   }));
   importCleanups(db,{app:'douyin-manager',kind:'cleanups',version:1,exported_at:1,records:[{id,imported:false,
     account:{sec_uid:owner,nickname:'模拟来源'},conditions:['private'],mode:'any',params:{days:90,minFollowers:100,

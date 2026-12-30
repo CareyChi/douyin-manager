@@ -76,11 +76,10 @@ const height = computed(() => Math.min(VIEW, rows.value.length * ROW));
 const start = computed(() => Math.max(0, Math.min(Math.floor(top.value / ROW) - OVER, rows.value.length - 1)));
 const slice = computed(() => rows.value.slice(start.value, start.value + Math.ceil(VIEW / ROW) + OVER * 2));
 
-/** 行内只放得下一句：有原文的先引原文，并把命中的部分放在最前面 */
-function proofOf(evidence) {
-  const quoted = evidence.find((e) => e.quotes?.length);
-  if (!quoted) return { text: evidence.map(evidenceText).filter(Boolean).join(' · '), terms: [] };
-  const [{ text, matched }] = quoted.quotes;
+/** 行内只放得下一句，引用所归分类的依据；有原文时把命中的部分放在最前面 */
+function proofOf([main]) {
+  if (!main.quotes?.length) return { text: evidenceText(main), terms: [] };
+  const [{ text, matched }] = main.quotes;
   return { text: text.length > 24 ? excerpt(text, matched, 4) : text, terms: matched };
 }
 
@@ -117,7 +116,7 @@ const view = computed(() =>
     const unknown = isUnknown(item);
     const hit = isHit(item);
     const evidence = item.snapshot?.evidence?.length ? ranked(item.snapshot.evidence) : null;
-    const reasons = hit ? (evidence?.map(evidenceLabel) ?? item.snapshot.reasons ?? []).join('、') : '';
+    const reasons = hit ? evidence ? evidenceLabel(evidence[0]) : (item.snapshot.reasons ?? []).join('、') : '';
     return {
       item,
       info,
@@ -216,7 +215,7 @@ function openPerson(row, event) {
             <span class="name ellipsis" :class="{ opens: row.info.user }" @mouseenter="show($event, { text: row.info.name })" @mouseleave="hide" @click="row.info.user && openByName($event, (e) => { closeTip(); openPerson(row, e); })">{{ row.info.name }}</span>
             <span class="result" :class="[row.item.status, { unknown: row.unknown }]">{{ row.result }}</span>
             <span v-if="row.evidence" class="why" tabindex="0" @mouseenter="show($event, { evidence: row.evidence })" @mouseleave="hide" @focus="show($event, { evidence: row.evidence })" @blur="hide">
-              <span class="aux ellipsis"><i class="tint" :style="{ background: conditionColor(row.evidence[0].code) }" aria-hidden="true" />{{ row.reason || row.evidence.map(evidenceLabel).join('、') }}</span>
+              <span class="aux ellipsis"><i class="tint" :style="{ background: conditionColor(row.evidence[0].code) }" aria-hidden="true" />{{ row.reason || evidenceLabel(row.evidence[0]) }}</span>
               <HighlightText v-if="row.proof.text" class="proof ellipsis" :text="row.proof.text" :terms="row.proof.terms" />
             </span>
             <span v-else class="why aux ellipsis" @mouseenter="row.reason && show($event, { text: row.reason })" @mouseleave="hide">{{ row.unknown ? '请到抖音核对' : row.reason }}</span>

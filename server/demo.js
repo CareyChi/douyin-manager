@@ -36,7 +36,7 @@ export function createDemoWorld(id = 'demo') {
       aweme_count:i % 9 === 0 ? 0 : 3, follower_count:i % 997,
       secret:i % 7 === 0 ? 1 : 0, user_canceled:i % 43 === 0 ? 1 : 0, is_ban:i % 47 === 0 ? 1 : 0,
       enterprise_verify_reason:i % 11 === 0 ? '演示企业认证' : '', with_commerce_entry:i % 31 === 0 ? 1 : 0,
-      ban_user_functions:i % 29 === 0 ? ['publish'] : []};
+      punish_remind_info:i % 53 === 0 ? {ban_type:2,prompt_bar:{content:'该账号已被禁言'}} : i % 59 === 0 ? {ban_type:2,punish_title:'违规处罚说明',prompt_bar:{content:'该用户被禁止关注'}} : null};
     people.set(sec_uid,u); byUid.set(uid,sec_uid);
     if (i<=1500) following.add(sec_uid);
     if (i%4===0 || i>1500) followers.add(sec_uid);

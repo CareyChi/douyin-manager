@@ -38,8 +38,10 @@
   --c-zero: light-dark(#35a570, #27c28c);
   --c-inactive: light-dark(#d9602d, #f99e2d);
   --c-muted: light-dark(#1c2663, #3e7cc4);
+  --c-restricted: light-dark(#4f6b7a, #9fb6c4);
   --c-canceled: light-dark(#db8098, #fda3be);
   --c-banned: light-dark(#6e3022, #9c560f);
+  --c-fewWorks: light-dark(#8a5a9e, #e07bd8);
   --c-notFollowingBack: light-dark(#6437f6, #935ff7);
   --c-private: light-dark(#3babba, #48dbf4);
   --c-business: light-dark(#cc9601, #f6e841);

@@ -273,7 +273,7 @@ function requested(params,targets) {
   return [...new Set(input)];
 }
 
-const userCols={sec_uid:'用户标识',uid:'用户 ID',nickname:'昵称',signature:'简介',follower_count:'粉丝数',aweme_count:'作品数',verify:'认证',secret:'私密账号',mutual:'互关',whitelisted:'白名单',last_post_at:'最新作品时间'};
+const userCols={sec_uid:'用户标识',uid:'用户 ID',nickname:'昵称',signature:'简介',follower_count:'粉丝数',aweme_count:'作品数',verify:'认证',secret:'私密账户',mutual:'互关',whitelisted:'白名单',last_post_at:'最新作品时间'};
 const itemCols={aweme_id:'作品 ID',title:'标题',type:'类型',author_sec_uid:'作者标识',author_name:'作者',created_at:'发布时间',duration:'时长（毫秒）',visibility:'可见范围',folder_id:'收藏夹',invalid:'失效',play_count:'播放数',digg_count:'点赞数',comment_count:'评论数',collect_count:'收藏数'};
 function quote(x){
   let s=x==null?'':String(x);

@@ -58,17 +58,19 @@ function play(src, demo=false) {
     try { const a = new URL(u); return a.origin === 'https://www.douyin.com' && !a.username && !a.password; } catch { return false; }
   }) || '';
 }
+export const restricted = notice => /禁止关注/.test(notice??'');
 function userRow(u, detail = false, demo = false) {
   if (!u || !id(u.sec_uid)) bad('用户资料缺少标识');
   const status = num(u.follow_status), follower = flag(u.follower_status);
   const supplied=v=>typeof v==='string'?v:undefined;
   const enterprise=supplied(u.enterprise_verify_reason),custom=supplied(u.custom_verify),commerce=flag(u.with_commerce_entry);
+  // 被禁言、被禁止关注的人 is_ban 也是 true，要看抖音在主页显示的处罚说明才能分开。
+  const punish=u.punish_remind_info, notice=String(punish?.prompt_bar?.content||punish?.punish_title||'').slice(0,200), muted=/禁言/.test(notice);
   return { sec_uid:id(u.sec_uid), uid:id(u.uid)||undefined, nickname:supplied(u.nickname), avatar:u.avatar_thumb!=null||u.avatar_medium!=null?image(u.avatar_thumb ?? u.avatar_medium,demo):undefined,
     signature:supplied(u.signature), aweme_count:detail ? num(u.aweme_count) : null, follower_count:num(u.follower_count)??undefined,
     verify:enterprise!==undefined||custom!==undefined?enterprise||custom||'':undefined, enterprise:enterprise===undefined?undefined:Boolean(enterprise), commerce:commerce===null?undefined:commerce===1,
-    secret:flag(u.secret), canceled:flag(u.user_canceled), banned:flag(u.is_ban),
-    // 禁言线索尚未实机核实，仅输出明确的疑似标志，不用任意非空对象作为证据。
-    muted:Array.isArray(u.ban_user_functions) && u.ban_user_functions.some(x => x === 'publish' || x === 'comment') ? 1 : /禁言/.test(String(u.punish_remind_info?.text || u.special_state_info?.content || '')) ? 1 : null,
+    secret:flag(u.secret), canceled:flag(u.user_canceled), banned:muted || restricted(notice) ? 0 : flag(u.is_ban),
+    muted:muted ? 1 : detail ? 0 : null, notice:detail ? notice : undefined,
     mutual:status === 2 || status === 1 && follower === 1 ? 1 : status===0 || status===4 || status===1 && follower===0 ? 0 : null,
     follow_status:status, follower_status:follower, last_post_at:null, checked_at:detail ? Math.floor(Date.now()/1000) : null };
 }
@@ -102,7 +104,8 @@ export async function getSelf(session) {
     work:u.aweme_count, following:num(d.user.following_count), follower:u.follower_count, like:num(d.user.favoriting_count) } };
 }
 export async function getUser(session, sec_uid) {
-  const d = await requestChecked(session,'GET','/user/profile/other/',{query:{sec_user_id:sec_uid}});
+  // 与网页自带的参数一致；不带时没有处罚说明，作品数也可能包含主页不显示的。
+  const d = await requestChecked(session,'GET','/user/profile/other/',{query:{sec_user_id:sec_uid,publish_video_strategy_type:2,source:'channel_pc_web',personal_center_strategy:1,profile_other_record_enable:1,land_to:1}});
   const u = userRow(d.user, true, session.isDemo===true);
   if (u.sec_uid !== String(sec_uid)) bad('资料响应与目标用户不符');
   return u;

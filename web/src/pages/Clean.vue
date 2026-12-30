@@ -14,7 +14,7 @@ import ScanMatrix from '../components/ScanMatrix.vue';
 import StateView from '../components/StateView.vue';
 import UiButton from '../components/UiButton.vue';
 import UiSwitch from '../components/UiSwitch.vue';
-import { altFact, altsFor, CONDITIONS, byCondition, codesOf, collectedOf, estimateScan, estimateWrite, keptIds, loadAlts, loadSaved, persist, saveKept, previewer, ranked, review, conditionLabel, evidenceLabel, ruleParams, rulesChanged, tally, tintOf, wordListError } from '../components/cleanState.js';
+import { altFact, altsFor, categoryOf, inCategory, CONDITIONS, byCondition, codesOf, collectedOf, estimateScan, estimateWrite, keptIds, loadAlts, loadSaved, persist, saveKept, previewer, ranked, review, conditionLabel, evidenceLabel, ruleParams, rulesChanged, tally, wordListError } from '../components/cleanState.js';
 import { pickExport, pickImport } from '../components/taskEntry.js';
 import { useCleanItems } from '../components/cleanItems.js';
 import { BULK, captureSubmission, readPages } from '../submission.js';
@@ -196,8 +196,8 @@ watch([editing, () => scanJob.value?.id], ([on]) => {
     editDraft.value = null;
     return;
   }
-  const { conditions, mode, days, minFollowers, protectMutual, customKeywords, sensitivity, scanPosts } = { ...saved, ...scanJob.value.params };
-  editDraft.value = { conditions: [...conditions], mode, days, minFollowers, protectMutual, customKeywords: [...customKeywords], sensitivity, scanPosts, keywords: [...(scanJob.value.params.keywords ?? [])] };
+  const { conditions, mode, days, minFollowers, minWorks, protectMutual, customKeywords, sensitivity, scanPosts } = { ...saved, ...scanJob.value.params };
+  editDraft.value = { conditions: [...conditions], mode, days, minFollowers, minWorks, protectMutual, customKeywords: [...customKeywords], sensitivity, scanPosts, keywords: [...(scanJob.value.params.keywords ?? [])] };
 }, { immediate: true, flush: 'sync' });
 
 // ---- 扫描结果 ----
@@ -238,7 +238,7 @@ const conditions = computed(() => scanJob.value?.params.conditions ?? []);
 /** 'all' | 条件键 | 'unknown' */
 const filter = ref('all');
 /** 当前标签下列出的命中用户；切换标签只改变显示，“未能判断”里没有可勾选的人 */
-const shown = computed(() => (filter.value === 'all' ? hits.value : hits.value.filter((u) => u.evidence.some((e) => e.code === filter.value))));
+const shown = computed(() => (filter.value === 'all' ? hits.value : hits.value.filter((u) => inCategory(u, filter.value))));
 watch([conditions, unknown], () => {
   const gone = filter.value === 'unknown' ? !unknown.value.length : filter.value !== 'all' && !conditions.value.includes(filter.value);
   if (gone && scan.loaded.value) filter.value = 'all';
@@ -299,7 +299,7 @@ watch(
     review.active = reviewing.value;
     review.account = accountId.value;
     review.users = new Map(hits.value.map((u) => [u.sec_uid, u]));
-    review.reasons = new Map(hits.value.map((u) => [u.sec_uid, u.evidence.map((e) => (e.code === 'lowFollowers' ? evidenceLabel(e) : e.reason))]));
+    review.reasons = new Map(hits.value.map((u) => [u.sec_uid, u.evidence.map((e) => (e.threshold != null ? evidenceLabel(e) : CONDITIONS[e.code].reason))]));
   },
   { immediate: true },
 );
@@ -342,7 +342,7 @@ watch(
   },
   { immediate: true },
 );
-const preview = computed(() => previewer({ days: draft.value.days, minFollowers: draft.value.minFollowers, bioHits: previewHits.value.bio, flatteryHits: previewHits.value.flattery, temperHits: previewHits.value.temper, keywordHits: previewHits.value.keyword }));
+const preview = computed(() => previewer({ days: draft.value.days, minFollowers: draft.value.minFollowers, minWorks: draft.value.minWorks, bioHits: previewHits.value.bio, flatteryHits: previewHits.value.flattery, temperHits: previewHits.value.temper, keywordHits: previewHits.value.keyword }));
 const codes = computed(() => new Map(people.value.map((u) => [u.sec_uid, preview.value(u)])));
 const isProtected = (u) => u.whitelisted || (draft.value.protectMutual && u.mutual);
 const counts = computed(() => {
@@ -433,11 +433,11 @@ async function scanNow() {
   await startScan(params);
 }
 
-const confirmDirect = ({ conditions, mode, minFollowers, protectMutual, uncollect: also, alts: withAlts }, confirmText) =>
+const confirmDirect = ({ conditions, mode, minFollowers, minWorks, protectMutual, uncollect: also, alts: withAlts }, confirmText) =>
   confirm({
     title: '扫描完直接取关',
     message: '命中的人不经审核直接取关，判断可能有误。取关后可以在完成页重新关注。',
-    facts: [['条件', conditions.map((k) => conditionLabel(k, { minFollowers })).join(mode === 'all' ? ' 且 ' : '、')], ['互相关注的人', protectMutual !== false ? '保留' : '不保留'], ...(withAlts !== false ? [['小号', '简介里写明的小号同步取关']] : []), ...(also ? [['收藏', '取消他们的作品，不能撤销']] : [])],
+    facts: [['条件', conditions.map((k) => conditionLabel(k, { minFollowers, minWorks })).join(mode === 'all' ? ' 且 ' : '、')], ['互相关注的人', protectMutual !== false ? '保留' : '不保留'], ...(withAlts !== false ? [['小号', '简介里写明的小号同步取关']] : []), ...(also ? [['收藏', '取消他们的作品，不能撤销']] : [])],
     confirmText,
     danger: true,
   });
@@ -632,9 +632,9 @@ const marks = computed(() => {
 /** 每个命中的人符合的条件；取关后不在关注列表里的也要有 */
 const hitCodes = computed(() => new Map(scanItems.value.filter((i) => i.snapshot?.status === 'hit').map((i) => [i.target_id, codesOf({ evidence: i.snapshot.evidence ?? [] })])));
 const tints = computed(() => {
-  if (stage.value !== 'setup') return new Map([...hitCodes.value].map(([id, codes]) => [id, tintOf(codes, stage.value === 'review' ? filter.value : 'all')]));
+  if (stage.value !== 'setup') return new Map([...hitCodes.value].map(([id, codes]) => [id, categoryOf(codes)]));
   const chosen = draft.value.conditions;
-  return new Map([...matched.value].map((id) => [id, tintOf(codes.value.get(id).filter((k) => chosen.includes(k)))]));
+  return new Map([...matched.value].map((id) => [id, categoryOf(codes.value.get(id).filter((k) => chosen.includes(k)))]));
 });
 // 执行时只有本次取关的人留在左侧，没勾选的飞回原位。扫描中按命中先后排，扫完后同一条件的排在一起
 const picked = computed(() => {
@@ -663,7 +663,7 @@ const describe = (id) => {
   const user = byId.value.get(id);
   if (!user) return '';
   const hit = review.users.get(id);
-  if (hit) return `${user.nickname} · ${hit.evidence.map(evidenceLabel).join('、')}`;
+  if (hit) return `${user.nickname} · ${evidenceLabel(hit.evidence[0])}`;
   return user.whitelisted ? `${user.nickname} · 白名单` : user.nickname;
 };
 function openDot(id) {

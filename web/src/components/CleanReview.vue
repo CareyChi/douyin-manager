@@ -6,7 +6,7 @@ import HighlightText from './HighlightText.vue';
 import LoadMore from './LoadMore.vue';
 import UiButton from './UiButton.vue';
 import UiImage from './UiImage.vue';
-import { conditionColor, conditionLabel, CONDITIONS, evidenceLabel, evidenceText, excerpt, LONG, SOURCES } from './cleanState.js';
+import { categoryOf, codesOf, conditionColor, conditionLabel, CONDITIONS, evidenceLabel, evidenceText, excerpt, LONG, SOURCES } from './cleanState.js';
 import { openByName, openUser, selection } from '../stores.js';
 import { formatAgo, formatDate, formatNumber } from '../format.js';
 import { keepSelection, useLeavePin } from '../motion.js';
@@ -41,7 +41,7 @@ const emit = defineEmits(['update:filter', 'whitelist', 'hover', 'retry']);
 
 const tabs = computed(() => {
   const count = new Map();
-  for (const u of props.hits) for (const e of u.evidence) count.set(e.code, (count.get(e.code) ?? 0) + 1);
+  for (const key of props.hits.map((u) => categoryOf(codesOf(u)))) count.set(key, (count.get(key) ?? 0) + 1);
   return [
     { key: 'all', label: '全部', count: props.hits.length },
     ...Object.keys(CONDITIONS)
@@ -213,8 +213,8 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
               <p v-if="history && !(auditing && u.outcome === 'kept' && canSelect(u))" class="history-result"><b>{{ outcomes[u.outcome] }}</b><template v-if="auditing && blocked.get(u.sec_uid) && blocked.get(u.sec_uid) !== outcomes[u.outcome]"> · {{ blocked.get(u.sec_uid) }}</template><template v-if="u.message"> · {{ u.message }}</template></p>
               <p v-if="history && !u.evidence.length && u.reasons.length" class="bio">{{ u.reasons.join('、') }}</p>
               <dl class="evidence">
-                <div v-for="e in u.evidence" :key="e.code" class="line">
-                  <dt><span class="tag"><i class="tint" :style="{ background: conditionColor(e.code) }" aria-hidden="true" />{{ evidenceLabel(e) }}</span></dt>
+                <div v-for="(e, i) in u.evidence" :key="e.code" class="line" :class="{ also: i }">
+                  <dt><span class="tag"><i v-if="!i" class="tint" :style="{ background: conditionColor(e.code) }" aria-hidden="true" />{{ evidenceLabel(e) }}</span></dt>
                   <dd v-if="e.quotes">
                     <p v-for="q in quotesOf(u, e)" :key="q.key" class="quote">
                       <span class="source">{{ SOURCES[q.source] }}<template v-if="q.created_at">（{{ formatDate(q.created_at) }}）</template>：</span>
@@ -415,6 +415,11 @@ const openWork = (u, id, event) => openUser({ ...u, openWork: { id } }, { list: 
   align-items: baseline;
   gap: var(--s3);
   padding: 2px 0;
+}
+/* 归类以外的其他依据 */
+.also .tag {
+  color: var(--text-2);
+  background: none;
 }
 /* 带封面的一行，标签与整行居中对齐 */
 .line:has(.work) {

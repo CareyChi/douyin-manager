@@ -1,5 +1,5 @@
 const FINAL = ['done', 'failed', 'canceled'];
-const DEFAULTS = { days: 90, minFollowers: 100, protectMutual: true, sensitivity: 'standard', scanPosts: true, customKeywords: [] };
+const DEFAULTS = { days: 90, minFollowers: 100, minWorks: 50, protectMutual: true, sensitivity: 'standard', scanPosts: true, customKeywords: [] };
 const summaryOf = ({ hits_list, unknown_list, runs, dots, whitelist, local_runs, active_targets, ...summary }) => summary;
 const showScan = (j) => j.type === 'scan' && FINAL.includes(j.status) &&
   j.items.some((i) => ['done', 'skipped', 'failed'].includes(i.status));
@@ -161,7 +161,7 @@ export function mockHistory({ accounts, jobs, seeds, conditions, HttpError, crea
       id: id(r.id), imported: true, account: { sec_uid: r.account.sec_uid === null ? null : id(r.account.sec_uid), nickname: text(r.account.nickname) },
       conditions: array(r.conditions, conditions.length).map((x) => choice(x, conditions)), mode: choice(r.mode, ['any', 'all']),
       params: {
-        days: number(p.days), minFollowers: number(p.minFollowers), protectMutual: bool(p.protectMutual),
+        days: number(p.days), minFollowers: number(p.minFollowers), minWorks: number(p.minWorks ?? 50), protectMutual: bool(p.protectMutual),
         sensitivity: choice(p.sensitivity, ['low', 'standard', 'high']), scanPosts: bool(p.scanPosts),
         customKeywords: array(p.customKeywords, 256).map((x) => text(x, 64)),
       },

@@ -115,25 +115,28 @@ const REASONS = {
   bio: ['性别对立言论', (u, p, rules) => stanceOf(u, p, rules).hit],
   flattery: ['迎合女性言论', (u, p, rules) => !stanceOf(u, p, rules).hit && flatter({ nickname: u.nickname, signature: u.signature }).hit],
   temper: ['简介臭脾气', (u) => temper(u.signature).hit],
-  zero: ['没有发布过作品', (u) => u.aweme_count === 0],
+  zero: ['主页无作品', (u) => u.aweme_count === 0],
   inactive: ['长期未更新', (u, p) => !u.canceled && !u.banned && u.aweme_count !== 0 && u.last_post_at && now - u.last_post_at > (p.days ?? 90) * DAY],
-  muted: ['疑似被禁言', (u) => u.muted],
+  muted: ['禁言中', (u) => u.muted],
+  restricted: ['禁止关注', (u) => /禁止关注/.test(u.notice ?? '')],
   canceled: ['账号已注销', (u) => u.canceled],
   banned: ['账号被封禁', (u) => u.banned],
   notFollowingBack: ['没有回关我', (u) => u.follower_status === 0],
-  private: ['私密账号', (u) => u.secret],
+  private: ['私密账户', (u) => u.secret],
   business: ['企业或营销号', (u) => u.enterprise || u.commerce],
+  fewWorks: ['作品数低于阈值', (u, p) => u.aweme_count != null && u.aweme_count < (p.minWorks ?? 50)],
   lowFollowers: ['粉丝数低于阈值', (u, p) => u.follower_count < (p.minFollowers ?? 100)],
   keyword: ['命中自定义关键词', (u, _p, rules) => Boolean(rules.custom(u.nickname).length || rules.custom(u.signature).length)],
 };
 
 /** 每个命中条件的直接依据，与后端同样的字段 */
 const DETAILS = {
-  muted: '抖音返回了禁言或处罚标记',
+  muted: '抖音提示：该账号已被禁言',
+  restricted: '抖音提示：该用户被禁止关注',
   canceled: '抖音返回该账号已注销',
   banned: '抖音返回该账号已封禁',
   notFollowingBack: '关注列表显示对方没有关注你',
-  private: '对方已设为私密账号',
+  private: '对方已设为私密账户',
 };
 function evidenceOf(user, params, code, rules) {
   const base = { code, reason: REASONS[code][0] };
@@ -159,6 +162,7 @@ function evidenceOf(user, params, code, rules) {
     return { ...base, days: Math.floor((now - user.last_post_at) / DAY), last_post: { aweme_id, title, created_at: user.last_post_at, cover } };
   }
   if (code === 'zero') return { ...base, aweme_count: 0 };
+  if (code === 'fewWorks') return { ...base, aweme_count: user.aweme_count, threshold: params.minWorks ?? 50 };
   if (code === 'lowFollowers') return { ...base, follower_count: user.follower_count, threshold: params.minFollowers ?? 100 };
   if (code === 'business') return { ...base, verify: user.enterprise ? user.verify || '企业认证' : '', commerce: Boolean(user.commerce) };
   return { ...base, detail: DETAILS[code] };

@@ -59,9 +59,10 @@ const tags = computed(() => {
   return [
     canceled.value && ['账号已注销', 'danger'],
     banned.value && ['账号被封禁', 'danger'],
-    u.muted && ['疑似禁言', 'danger'],
+    u.muted && ['禁言中', 'danger'],
+    /禁止关注/.test(u.notice ?? '') && ['禁止关注', 'danger'],
     u.mutual ? ['互相关注'] : u.follower_status === 1 ? ['关注了我'] : u.follower_status === 0 && ['没有回关我'],
-    Boolean(u.secret) && ['私密账号'],
+    Boolean(u.secret) && ['私密账户'],
     u.verify && [u.verify],
     Boolean(u.commerce) && ['有橱窗'],
   ].filter(Boolean);

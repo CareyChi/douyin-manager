@@ -55,7 +55,7 @@ const more = computed(() => [
   '白名单 ',
   choice('whitelisted', '白名单', [['', '不限'], ['true', '在内'], ['false', '不在']]),
   '账号状态 ',
-  choice('status', '账号状态', [['', '不限'], ['secret', '私密'], ['banned', '封禁'], ['canceled', '注销'], ['muted', '疑似禁言']]),
+  choice('status', '账号状态', [['', '不限'], ['secret', '私密'], ['banned', '封禁'], ['canceled', '注销'], ['muted', '禁言中']]),
   '最近更新 ',
   choice('update', '最近更新', [
     ['', '不限'],

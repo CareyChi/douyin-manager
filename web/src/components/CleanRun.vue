@@ -112,7 +112,7 @@ async function followAgain() {
   const job = props.job;
   const people = remaining.value;
   submitting.value = job.id;
-  if (await confirm({ title: `重新关注 ${people.length} 人`, message: '私密账号需要重新申请', confirmText: '重新关注', people })) {
+  if (await confirm({ title: `重新关注 ${people.length} 人`, message: '私密账户需要重新申请', confirmText: '重新关注', people })) {
     const ids = people.map((p) => p.sec_uid);
     await attempt(() => startRefollow(job, ids), '开始重新关注');
   }
@@ -147,7 +147,7 @@ async function cancel() {
         <span v-if="failed.length" class="bad">失败 {{ failed.length }}</span>
         <span>{{ eta }}</span>
       </p>
-      <ConditionTally v-if="tally.length" class="tally" :rows="tally" :params="params" label="各条件待取关人数" />
+      <ConditionTally v-if="tally.length" class="tally" :rows="tally" :params="params" label="各类待取关人数" />
       <p v-if="job.status === 'paused' && job.message && job.message !== '已暂停'" class="message" role="status">{{ job.message }}</p>
       <div class="controls">
         <UiButton v-if="job.status === 'paused' && !connected" @click="connectAccount(job.account_id)">重新连接</UiButton>

@@ -154,7 +154,7 @@ async function refollow(ids, people) {
   const valid = () => job && openJob.value?.id === job.id && openJob.value.account_id === job.account_id && ids.length && ids.every((id) => pickable.value?.ids.has(id) && selection.has(id));
   if (!valid()) return;
   const current = generation;
-  const pending = confirm({ title: `重新关注 ${ids.length} 人`, message: '私密账号需重新申请', confirmText: '重新关注', people });
+  const pending = confirm({ title: `重新关注 ${ids.length} 人`, message: '私密账户需重新申请', confirmText: '重新关注', people });
   const own = dialog.value;
   confirming = own;
   const ok = await pending;

@@ -212,7 +212,7 @@ test('关注列表的禁言线索属于列表来源；同账号新列表无此�
   const {db,s,ctx,sync}=harness(t);let muted=true;
   ctx.session=async()=>({...s,request(m,p,o){
     if(!p.includes('/following/list/'))return s.request(m,p,o);
-    return {status_code:0,has_more:0,followings:[{sec_uid:'user',...(muted?{ban_user_functions:['publish']}:{})}]};
+    return {status_code:0,has_more:0,followings:[{sec_uid:'user',...(muted?{punish_remind_info:{prompt_bar:{content:'该账号已被禁言'}}}:{})}]};
   }});
   const [item]=sync.prepare(ctx,['following']);await sync.run(ctx,item);assert.equal(db.users.get('user').muted,true);
   muted=false;await sync.run(ctx,item);assert.ok(!db.users.get('user').muted);

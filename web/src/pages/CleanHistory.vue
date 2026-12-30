@@ -7,7 +7,7 @@ import { account, accounts, closeUser, confirm, connectAccount, dismissConfirm, 
 import { captureSubmission } from '../submission.js';
 import { formatDuration, formatNumber } from '../format.js';
 import { chooseAccount } from '../components/connectFlow.js';
-import { altFact, altsFor, byCondition, codesOf, collectedOf, conditionLabel, estimateWrite, evidenceLabel, keptIds, loadAlts, ranked, startRefollow, tintOf } from '../components/cleanState.js';
+import { altFact, altsFor, byCondition, categoryOf, codesOf, collectedOf, conditionLabel, estimateWrite, evidenceLabel, keptIds, loadAlts, inCategory, ranked, startRefollow } from '../components/cleanState.js';
 import { files, pickExport, pickImport } from '../components/taskEntry.js';
 import CleanReview from '../components/CleanReview.vue';
 import HistoryRun from '../components/HistoryRun.vue';
@@ -48,7 +48,7 @@ const hits = computed(() => (record.value?.hits_list ?? []).map(u => ({ ...u, ev
 const rowAlts = computed(() => (auditing.value && alsoAlts.value ? new Map(hits.value.map((u) => [u.sec_uid, altsFor(alts.value, [u.sec_uid], hits.value, protectMutual.value)])) : null));
 const shown = computed(() => hits.value.filter(u =>
   (outcome.value === 'all' || u.outcome === outcome.value) &&
-  (condition.value === 'all' || u.evidence.some(e => e.code === condition.value))));
+  inCategory(u, condition.value)));
 function barriers(r, keep) {
   const white = new Set(r.whitelist.map(u => u.sec_uid)), active = new Set(r.active_targets);
   return new Map(r.hits_list.flatMap(u => {
@@ -66,7 +66,7 @@ const dots = computed(() => record.value?.dots ?? []);
 const ids = computed(() => dots.value.map(([id]) => id));
 const marks = computed(() => new Map(dots.value.map(([id, mark]) => [id, ['clear','hit'].includes(mark) ? 'done' : mark])));
 const codes = computed(() => new Map(hits.value.map(u => [u.sec_uid, codesOf(u)])));
-const tints = computed(() => new Map([...codes.value].map(([id, list]) => [id, tintOf(list, condition.value)])));
+const tints = computed(() => new Map([...codes.value].map(([id, list]) => [id, categoryOf(list)])));
 const cluster = computed(() => byCondition(hits.value.map(u => u.sec_uid), codes.value));
 const dimmed = computed(() => new Set(hits.value.filter(u => auditing.value ? !selection.has(u.sec_uid) : u.outcome !== 'done').map(u => u.sec_uid)));
 const unknown = computed(() => new Map((record.value?.unknown_list ?? []).map(u => [u.sec_uid, u])));
@@ -74,7 +74,7 @@ const markLabel = { clear: '未命中', protected: '已保护', todo: '未检查
 const dotStatus = computed(() => new Map(dots.value));
 function describe(id) {
   const u = picks.value.get(id);
-  return u ? [u.nickname, u.evidence.map(evidenceLabel).join('、'), outcomes[u.outcome]].filter(Boolean).join(' · ') : unknown.value.get(id)?.nickname ?? markLabel[dotStatus.value.get(id)] ?? '';
+  return u ? [u.nickname, u.evidence[0] && evidenceLabel(u.evidence[0]), outcomes[u.outcome]].filter(Boolean).join(' · ') : unknown.value.get(id)?.nickname ?? markLabel[dotStatus.value.get(id)] ?? '';
 }
 const canOpen = id => !external.value && Boolean(owner.value) && (picks.value.has(id) || unknown.value.has(id));
 function dot(id) {
@@ -192,7 +192,7 @@ function refollow() {
       if (!valid() || !sameLogin(fresh) || fresh.id !== saved.id || fresh.imported !== saved.imported) return [];
       const knownRuns = new Set(fresh.local_runs ?? (fresh.imported ? [] : fresh.runs));
       return fresh.hits_list.filter(u => u.outcome === 'done' && runs.has(u.sec_uid)
-        && (condition.value === 'all' || u.evidence.some(e => e.code === condition.value))
+        && inCategory(u, condition.value)
         && runs.get(u.sec_uid) === u.run && local.has(u.run) === knownRuns.has(u.run));
     };
     const guard = captureSubmission({
@@ -203,7 +203,7 @@ function refollow() {
     const sent = new Set();
     let started = false;
     try {
-      await guard.run(people => confirm({title:'重新关注 ' + people.length + ' 人', message:'私密账号需要重新申请。',confirmText:'重新关注',people}), async (_, latest) => {
+      await guard.run(people => confirm({title:'重新关注 ' + people.length + ' 人', message:'私密账户需要重新申请。',confirmText:'重新关注',people}), async (_, latest) => {
         sending = started = true;
         const groups = new Map();
         for (const u of latest) {

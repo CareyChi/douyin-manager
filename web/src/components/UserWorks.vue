@@ -260,7 +260,7 @@ onBeforeUnmount(() => {
       <StateView v-else-if="error?.kind === 'login'" compact kind="unauthorized" @action="connectAccount(account).then(more)" />
       <StateView v-else-if="error" compact kind="error" :message="error.message" @action="more" />
       <StateView v-else-if="stalled" compact kind="empty" :title="!list.length && published ? '没有读到作品，可能被对方隐藏' : '没有读到更多作品'" action-label="继续加载" @action="resume" />
-      <StateView v-else-if="!list.length && !hasMore" compact kind="empty" :title="secret ? '私密账号，看不到作品' : published ? '作品已被对方隐藏' : '没有发布过作品'" />
+      <StateView v-else-if="!list.length && !hasMore" compact kind="empty" :title="secret ? '私密账户，看不到作品' : published ? '作品已被对方隐藏' : '没有发布过作品'" />
       <LoadMore v-if="started && !error && !stalled" :has-more="hasMore" :busy="busy" @more="more" />
     </div>
   </section>

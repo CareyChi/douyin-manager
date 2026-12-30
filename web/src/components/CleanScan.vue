@@ -73,7 +73,7 @@ const resumeIn = computed(() => {
       <span class="swipe is-on"><AnimatedNumber :value="hits.length" /></span>
       <span class="unit">人命中</span>
     </p>
-    <ConditionTally class="tally" :rows="perCondition" :params="job.params" label="各条件命中人数" />
+    <ConditionTally class="tally" :rows="perCondition" :params="job.params" label="各类命中人数" />
 
     <ProgressBar :value="reading ? reading.read : processed" :max="(reading ? reading.total : job.total) || 1" :paused="job.status !== 'running'" label="扫描进度" />
     <p class="progress aux">
@@ -105,7 +105,7 @@ const resumeIn = computed(() => {
         </button>
         <span class="who">
           <strong class="ellipsis opens" @click="openUser(u, { list: hits, from: $event.currentTarget })">{{ u.nickname }}</strong>
-          <span class="aux ellipsis">{{ u.evidence.map(evidenceLabel).join(' · ') }}</span>
+          <span class="aux ellipsis">{{ u.evidence.length ? evidenceLabel(u.evidence[0]) : '' }}</span>
         </span>
       </li>
     </TransitionGroup>

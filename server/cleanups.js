@@ -3,8 +3,8 @@ import { uncollectAuthors } from './uncollect.js';
 const final = ['done','failed','canceled'];
 const marks = ['hit','clear','protected','failed','todo'];
 const outcomes = ['done','failed','skipped','pending','kept','refollowed'];
-const keys = ['bio','banned','flattery','temper','zero','inactive','muted','canceled','notFollowingBack','private','business','lowFollowers','keyword'];
-const defaults = {days:90,minFollowers:100,protectMutual:true,sensitivity:'standard',scanPosts:true,customKeywords:[]};
+const keys = ['bio','banned','flattery','temper','muted','restricted','canceled','private','zero','inactive','fewWorks','notFollowingBack','business','lowFollowers','keyword'];
+const defaults = {days:90,minFollowers:100,minWorks:50,protectMutual:true,sensitivity:'standard',scanPosts:true,customKeywords:[]};
 const now = () => Math.floor(Date.now()/1000);
 const error = (message,status=400) => Object.assign(Error(message),{status});
 const check = v => {if(!v)throw error('文件内容不完整或已损坏');};
@@ -39,7 +39,7 @@ function safeMessage(v){
   return /(?:[a-z]:[\\/]|\\\\|\/(?:home|Users|tmp|var|private|mnt|data)\/|file:\/\/|https?:\/\/\S+\?)/i.test(v)||secretWord.test(v)?'原始错误含私密信息，已省略':v;
 }
 function options(p){
-  obj(p);return {days:num(p.days),minFollowers:num(p.minFollowers),protectMutual:bool(p.protectMutual),
+  obj(p);return {days:num(p.days),minFollowers:num(p.minFollowers),minWorks:num(p.minWorks??defaults.minWorks),protectMutual:bool(p.protectMutual),
     sensitivity:one(p.sensitivity,['low','standard','high']),scanPosts:bool(p.scanPosts),
     customKeywords:arr(p.customKeywords,256).map(keyword)};
 }
@@ -58,6 +58,7 @@ function evidence(v){
       const p=obj(v.last_post);e.days=num(v.days);e.last_post={aweme_id:p.aweme_id===null?null:id(p.aweme_id),title:str(p.title),created_at:time(p.created_at),cover:image(p.cover)};break;
     }
     case 'business':e.verify=str(v.verify,1024);e.commerce=bool(v.commerce);break;
+    case 'fewWorks':e.aweme_count=num(v.aweme_count);e.threshold=num(v.threshold);break;
     case 'lowFollowers':e.follower_count=num(v.follower_count);e.threshold=num(v.threshold);break;
     default:e.detail=str(v.detail,1024);
   }

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { getUser, listWorks } from './douyin.js';
+import { getUser, listWorks, restricted } from './douyin.js';
 import { flatter, judge, temper, wordFinder } from './stance.js';
 import { syncing } from './uncollect.js';
 import { checkReadOwner, statusEvidence, statusFields, syncFollowing } from './sync.js';
@@ -7,8 +7,8 @@ import { checkReadOwner, statusEvidence, statusFields, syncFollowing } from './s
 const DAY = 86400;
 // 先后就是同时命中多条时的优先级，与界面 CONDITIONS 一致。
 const labels = {
-  bio: '性别对立言论', banned: '账号被封禁', flattery: '迎合女性言论', temper: '简介臭脾气', zero: '没有发布过作品', inactive: '长期未更新', muted: '疑似被禁言',
-  canceled: '账号已注销', notFollowingBack: '没有回关我', private: '私密账号',
+  bio: '性别对立言论', banned: '账号被封禁', flattery: '迎合女性言论', temper: '简介臭脾气', muted: '禁言中', restricted: '禁止关注', canceled: '账号已注销', private: '私密账户',
+  zero: '主页无作品', inactive: '长期未更新', fewWorks: '作品数低于阈值', notFollowingBack: '没有回关我',
   business: '企业或营销号', lowFollowers: '粉丝数低于阈值', keyword: '命中自定义关键词',
 };
 const yes = v => v === true || v === 1;
@@ -29,11 +29,11 @@ function words(entries) {
 }
 function compile(p, settingsWords = []) {
   if (Array.isArray(p)) p = {conditions:p};
-  const {conditions, mode='any', days=90, minFollowers=100, protectMutual=true,
+  const {conditions, mode='any', days=90, minFollowers=100, minWorks=50, protectMutual=true,
     sensitivity='standard', scanPosts=true} = p;
   if (!Array.isArray(conditions) || !conditions.length ||
       conditions.some(k => typeof k !== 'string' || !Object.hasOwn(labels, k))) throw Error('请选择有效的清理条件');
-  if (!['all','any'].includes(mode) || !count(days) || !count(minFollowers) ||
+  if (!['all','any'].includes(mode) || !count(days) || !count(minFollowers) || !count(minWorks) ||
       typeof protectMutual !== 'boolean'||
       !['low','standard','high'].includes(sensitivity) || typeof scanPosts !== 'boolean') throw Error('清理条件参数无效');
   const enabled = new Set(Object.keys(labels).filter(k => conditions.includes(k)));
@@ -41,7 +41,7 @@ function compile(p, settingsWords = []) {
   const stance = {sensitivity, scanPosts, find:words(extra), key:JSON.stringify([sensitivity,scanPosts,extra])};
   const custom = enabled.has('keyword') ? words(p.customKeywords ?? []) : null;
   if (enabled.has('keyword') && !p.customKeywords?.length) throw Error('请输入自定义关键词');
-  return {enabled, mode, days, minFollowers, protectMutual, stance, custom};
+  return {enabled, mode, days, minFollowers, minWorks, protectMutual, stance, custom};
 }
 
 // 性别对立判断附带原文证据，供审核时高亮。
@@ -84,18 +84,21 @@ function evaluate(u, rules, now, bio) {
         break;
       }
       case 'temper': {const {hit:is,matched}=temper(u.signature); if(is)hit={quotes:[{source:'signature',text:u.signature,matched}]}; break;}
-      case 'zero': if(u.aweme_count===0)hit={aweme_count:0}; break;
+      // 对方把作品全隐藏了，主页同样显示 0；私密账户另有一类。
+      case 'zero': if(u.aweme_count===0||unseen(u)&&!yes(u.secret))hit={aweme_count:u.aweme_count}; break;
       case 'inactive':
         if (!timestamp(now)) throw Error('筛选未指定判断时间');
         if (u.aweme_count !== 0 && timestamp(u.last_post_at) && now - u.last_post_at > rules.days * DAY)
           hit={days:Math.floor((now-u.last_post_at)/DAY),last_post:u.last_post??{aweme_id:null,title:'',created_at:u.last_post_at,cover:null}};
         break;
-      case 'muted': if(yes(u.muted))hit={detail:'抖音返回了禁言或处罚标记'}; break;
+      case 'muted': if(yes(u.muted))hit={detail:u.notice?`抖音提示：${u.notice}`:'抖音返回了禁言标记'}; break;
+      case 'restricted': if(restricted(u.notice))hit={detail:`抖音提示：${u.notice}`}; break;
       case 'canceled': if(yes(u.canceled))hit={detail:'抖音返回该账号已注销'}; break;
-      case 'banned': if(yes(u.banned))hit={detail:'抖音返回该账号已封禁'}; break;
+      case 'banned': if(yes(u.banned))hit={detail:u.notice?`抖音提示：${u.notice}`:'抖音返回该账号已封禁'}; break;
       case 'notFollowingBack': if(no(u.follower_status))hit={detail:'关注列表显示对方没有关注你'}; break;
-      case 'private': if(yes(u.secret))hit={detail:'对方已设为私密账号'}; break;
+      case 'private': if(yes(u.secret))hit={detail:'对方已设为私密账户'}; break;
       case 'business': if(yes(u.enterprise)||yes(u.commerce))hit={verify:yes(u.enterprise)?u.verify||'企业认证':'',commerce:yes(u.commerce)}; break;
+      case 'fewWorks': if(count(u.aweme_count)&&u.aweme_count<rules.minWorks)hit={aweme_count:u.aweme_count,threshold:rules.minWorks}; break;
       case 'lowFollowers': if(count(u.follower_count)&&u.follower_count<rules.minFollowers)hit={follower_count:u.follower_count,threshold:rules.minFollowers}; break;
       case 'keyword': {
         const quotes=[...quote('nickname',u.nickname,rules.custom),...quote('signature',u.signature,rules.custom)];
@@ -120,6 +123,8 @@ export function protectionReason(db, account, sec_uid, {protectMutual=true, mutu
 }
 
 // 读取期间只构造内存补丁；本批末次核验前不改用户表、关系缓存、命中快照或事件流。
+// 资料显示有作品，主页却一条也看不到（已读过作品列表）。
+const unseen=u=>timestamp(u.works_checked_at)&&!u.recent_posts?.length&&u.aweme_count>0;
 const present=o=>Object.fromEntries(Object.entries(o).filter(([,v])=>v!=null));
 // 只看关注列表就能确定不符合的条件；列表没有给出的字段不算。
 function ruledOut(u,rules) {
@@ -135,21 +140,21 @@ function assess(db,sec_uid,edge,rules,now,since) {
   const list=listFresh?edge.list_evidence:null;
   const previous=db.users.get(sec_uid);
   const user={...previous,...edge,...statusFields(list,profileFresh?edge.profile_evidence:null),
-    aweme_count:profileFresh?edge.profile_count??null:null,last_post_at:edge.visible_post_at??null};
+    notice:profileFresh?previous?.notice??null:null,aweme_count:profileFresh?edge.profile_count??null:null,last_post_at:edge.visible_post_at??null};
   const {enabled}=rules, terminal=u=>yes(u.canceled)||yes(u.banned);
   // 旧版标志没有来源；过期阳性不能跳过复查，亦不能在此次复查之前用作命中。
-  const needsProfile=['zero','banned','canceled','muted'].some(k=>enabled.has(k)) ||
+  const needsProfile=['zero','fewWorks','banned','canceled','muted','restricted'].some(k=>enabled.has(k)) ||
     enabled.has('inactive') && (yes(previous?.canceled)||yes(previous?.banned));
-  const profileDue=()=>needsProfile && (!profileFresh || !Array.isArray(edge.profile_evidence) || enabled.has('zero') && !count(edge.profile_count) && !terminal(user));
+  const profileDue=()=>needsProfile && (!profileFresh || !Array.isArray(edge.profile_evidence) || (enabled.has('zero')||enabled.has('fewWorks')) && !count(edge.profile_count) && !terminal(user));
   const worksFresh=fresh(edge.works_checked_at,now,since)&&Array.isArray(edge.recent_posts)&&
     (edge.works_rev===WORKS_REV||timestamp(edge.visible_post_at)&&now-edge.visible_post_at<=rules.days*DAY);
   if(!worksFresh)Object.assign(user,{recent_posts:[],works_checked_at:null});
   // 昵称和简介已能判断时不再读作品。
-  const needsWorks=()=>enabled.has('inactive')||(enabled.has('bio')||enabled.has('flattery'))&&rules.stance.scanPosts&&!stanceOf({...user,recent_posts:[]},rules).hit;
+  const needsWorks=()=>enabled.has('inactive')||enabled.has('zero')||(enabled.has('bio')||enabled.has('flattery'))&&rules.stance.scanPosts&&!stanceOf({...user,recent_posts:[]},rules).hit;
   // 须同时满足时，关注列表已能排除的人不用再请求。
   const excluded=rules.mode==='all'&&listFresh&&ruledOut(user,rules);
   // 只为确认有没有作品而读资料时先看作品：看得到作品就不必再读资料。
-  const worksFirst=()=>!['banned','canceled','muted'].some(k=>enabled.has(k))&&!terminal(user)&&!terminal(previous??{})&&needsWorks();
+  const worksFirst=()=>!['banned','canceled','muted','restricted','fewWorks'].some(k=>enabled.has(k))&&!terminal(user)&&!terminal(previous??{})&&needsWorks();
   // 已确认没有作品或账号不存在时，旧标题不能作为依据。
   const empty=()=>terminal(user)||user.aweme_count===0;
   function local() {
@@ -174,14 +179,14 @@ async function detail(ctx,sec_uid,edge,rules,now,since) {
     }
     ctx.checkpoint();
     const evidence=statusEvidence(profile), flags=statusFields(list,evidence);
-    if(!terminal(flags)&&enabled.has('zero')&&!count(profile.aweme_count)) throw Error('资料未返回有效的作品数');
+    if(!terminal(flags)&&(enabled.has('zero')||enabled.has('fewWorks'))&&!count(profile.aweme_count)) throw Error('资料未返回有效的作品数');
     const {mutual,follow_status,follower_status,last_post_at,checked_at,...fields}=profile;
     Object.assign(profilePatch,present(fields),flags,{checked_at:now,aweme_count:profile.aweme_count??null});
     Object.assign(edgePatch,present({mutual,follow_status,follower_status}),{profile_evidence:evidence,profile_checked_at:now,profile_count:profile.aweme_count??null});
     Object.assign(user,profilePatch,edgePatch);
   }
   async function readWorks() {
-    // 对方隐藏的作品抖音照样分页，只是内容为空：私密账号不用再翻，其他人往后找看得见的。
+    // 对方隐藏的作品抖音照样分页，只是内容为空：私密账户不用再翻，其他人往后找看得见的。
     let page, cursor=0;
     for(let n=1;;n++){
       await ctx.pace('detail');
@@ -223,8 +228,7 @@ function settle(k,user,config,now,bio){
   const subject=yes(user.canceled)||yes(user.banned)?{...user,aweme_count:null,last_post_at:null}:user;
   const evidence=evaluate(subject,config,now,bio), reasons=evidence.map(e=>e.reason);
   // 有作品却一条也看不到时说明原因，免得被当成漏判。
-  const unseen=!reasons.length&&user.works_checked_at&&!user.recent_posts?.length&&(user.aweme_count>0||yes(user.secret));
-  return {status:'done',...(unseen?{message:'看不到作品：'+(yes(user.secret)?'私密账号':'对方已隐藏')}:{}),snapshot:{status:reasons.length?'hit':'clear',at:now,
+  return {status:'done',...(!reasons.length&&unseen(user)?{message:'看不到作品：'+(yes(user.secret)?'私密账户':'对方已隐藏')}:{}),snapshot:{status:reasons.length?'hit':'clear',at:now,
     user:{sec_uid:k,uid:user.uid??null,mutual:user.mutual??null,nickname:user.nickname,avatar:user.avatar,signature:user.signature,last_post_at:user.last_post_at},reasons,evidence}};
 }
 // 旧版读作品会漏，“长期未更新”的命中不可信：没结束的扫描放回待查，已结束的改为未能判断，由用户点“重新检查”。
@@ -246,23 +250,47 @@ function dropTargets(db,scan,people,message){
     }
   }
 }
+// 结果不再可信的人：先移出已建好、还没执行的取关；没结束的扫描放回待查（失败的也一起），已结束的改为未能判断。
+function reopen(db,{id,status},people,message){
+  dropTargets(db,id,people,message);
+  const ended=['done','failed','canceled'].includes(status);
+  const put=db.raw.prepare(ended
+    ? "UPDATE job_items SET status='failed',message=?,snapshot=json_object('status','unknown','sec_uid',target_id,'reasons',json('[]')) WHERE job_id=? AND target_id=?"
+    : "UPDATE job_items SET status='pending',message=NULL,done_at=NULL,snapshot=NULL WHERE job_id=? AND target_id=?");
+  for(const k of people) ended?put.run('未能判断：'+message,id,k):put.run(id,k);
+  const failed=ended?0:db.raw.prepare("UPDATE job_items SET status='pending',message=NULL,done_at=NULL,snapshot=NULL WHERE job_id=? AND status='failed'").run(id).changes;
+  if(!people.size&&!failed) return;
+  recount(db,id);
+  if(people.size&&status==='done') db.raw.prepare("UPDATE jobs SET status='failed' WHERE id=?").run(id);
+}
+const scans=db=>db.raw.prepare("SELECT id,account_id,status,params FROM jobs WHERE type='scan'").all();
 export function recheckOldWorks(db){
   if(db.raw.prepare('PRAGMA user_version').get().user_version>=1) return;
   db.tx(()=>{
-    const old=`status='done' AND json_extract(snapshot,'$.status')='hit' AND EXISTS(SELECT 1 FROM json_each(snapshot,'$.evidence') e WHERE json_extract(e.value,'$.code')='inactive')
-      AND ${ACTED}`;
-    for(const {id,status} of db.raw.prepare("SELECT id,status FROM jobs WHERE type='scan'").all()){
-      const ended=['done','failed','canceled'].includes(status);
-      // 已经建好、还没执行的取关先移出这些人。
-      const doubtful=new Set(db.raw.prepare(`SELECT target_id FROM job_items WHERE job_id=? AND ${old}`).all(id).map(r=>r.target_id));
-      dropTargets(db,id,doubtful,'旧版本漏读了作品，请重新检查');
-      const {changes}=ended
-        ? db.raw.prepare(`UPDATE job_items SET status='failed',message='未能判断：旧版本漏读了作品，请重新检查',snapshot=json_object('status','unknown','sec_uid',target_id,'reasons',json('[]')) WHERE job_id=? AND ${old}`).run(id)
-        : db.raw.prepare(`UPDATE job_items SET status='pending',message=NULL,done_at=NULL,snapshot=NULL WHERE job_id=? AND (status='failed' OR ${old})`).run(id);
-      if(changes) recount(db,id);
-      if(changes&&status==='done') db.raw.prepare("UPDATE jobs SET status='failed' WHERE id=?").run(id);
-    }
+    const old=db.raw.prepare(`SELECT target_id FROM job_items WHERE job_id=? AND status='done' AND json_extract(snapshot,'$.status')='hit' AND EXISTS(SELECT 1 FROM json_each(snapshot,'$.evidence') e WHERE json_extract(e.value,'$.code')='inactive')
+      AND ${ACTED}`);
+    for(const job of scans(db)) reopen(db,job,new Set(old.all(job.id).map(r=>r.target_id)),'旧版本漏读了作品，请重新检查');
     db.raw.exec('PRAGMA user_version=1');
+  });
+}
+// 旧版把禁言当成封禁，也没认出作品全被隐藏的人：前者重读资料，后者用已有资料重新判断。
+export function recheckOldStatus(db){
+  if(db.raw.prepare('PRAGMA user_version').get().user_version>=3) return;
+  db.tx(()=>{
+    const banned=db.raw.prepare(`SELECT target_id FROM job_items WHERE job_id=? AND status='done' AND json_extract(snapshot,'$.status')='hit' AND EXISTS(SELECT 1 FROM json_each(snapshot,'$.evidence') e WHERE json_extract(e.value,'$.code')='banned') AND ${ACTED}`);
+    const clear=db.raw.prepare("SELECT target_id FROM job_items WHERE job_id=? AND status='done' AND json_extract(snapshot,'$.status')='clear'");
+    for(const job of scans(db)){
+      const zero=JSON.parse(job.params).conditions?.includes('zero'), people=new Set(banned.all(job.id).map(r=>r.target_id));
+      if(zero) for(const {target_id:k} of clear.all(job.id)){
+        const edge=db.user_rel.get(job.account_id,'following',k);
+        if(edge?.profile_count>0&&unseen({...edge,aweme_count:edge.profile_count})&&!yes(db.users.get(k)?.secret)) people.add(k);
+      }
+      reopen(db,job,people,'旧版本认错了账号状态，请重新检查');
+    }
+    // 资料里的封禁标记都要重读。
+    db.raw.prepare("UPDATE user_rel SET extra=json_remove(extra,'$.profile_evidence','$.profile_checked_at','$.profile_count') WHERE json_extract(extra,'$.profile_evidence[1]')=1").run();
+    db.raw.prepare('UPDATE users SET banned=NULL,checked_at=NULL WHERE banned=1').run();
+    db.raw.exec('PRAGMA user_version=3');
   });
 }
 // 性别对立的识别改过后，用依据里的原文重新判断已有的命中，不联网；不再成立的去掉。
@@ -296,7 +324,7 @@ const syncingFollowing=(db,account)=>syncing(db,account,'following');
 
 // 扫描开始后还能改的条件，结束后也可以。改了以后，已查的人用已有资料重新判断，资料不够的放回待查。
 // 判断时间用当时检查的时间；已经不在关注列表的（如已取关）保留原结果。
-const RULES=['conditions','mode','days','minFollowers','protectMutual','keywords','customKeywords','sensitivity','scanPosts'];
+const RULES=['conditions','mode','days','minFollowers','minWorks','protectMutual','keywords','customKeywords','sensitivity','scanPosts'];
 const FINISHED="SELECT target_id,done_at,status,snapshot FROM job_items WHERE job_id=? AND status IN ('done','skipped','failed')";
 // 性别对立的规则没变时可以沿用原来的判断；“同时满足”没有留下单项结果，不能沿用。
 const sameBio=(before,after)=>before.mode!=='all'&&before.conditions.includes('bio')&&['keywords','sensitivity','scanPosts'].every(k=>JSON.stringify(before[k])===JSON.stringify(after[k]));

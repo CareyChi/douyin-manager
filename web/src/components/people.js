@@ -40,7 +40,7 @@ export function statusesOf(u) {
     u.secret && 'secret',
   ].filter(Boolean);
 }
-export const STATUS_LABELS = { canceled: '已注销', banned: '已封禁', muted: '疑似禁言', whitelisted: '白名单', mutual: '互关', secret: '私密' };
+export const STATUS_LABELS = { canceled: '已注销', banned: '已封禁', muted: '禁言中', whitelisted: '白名单', mutual: '互关', secret: '私密' };
 
 export const EMPTY_FILTER = {
   health: '',
@@ -107,7 +107,7 @@ const COLUMNS = {
   follower_count: '粉丝数',
   aweme_count: '作品数',
   verify: '认证',
-  secret: '私密账号',
+  secret: '私密账户',
   mutual: '互关',
   whitelisted: '白名单',
   last_post_at: '最新作品时间',

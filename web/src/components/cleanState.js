@@ -6,18 +6,20 @@ import { startJob } from '../stores.js';
 
 const DAY = 86400;
 
-/** 命中原因文字与后端扫描结果一致；short 用于筛选和标签。先后就是同时命中多条时的优先级 */
+/** 命中原因文字与后端扫描结果一致；short 用于筛选和标签。同时命中多条时归到排在最前的一类 */
 export const CONDITIONS = {
   bio: { reason: '性别对立言论', short: '性别对立' },
   banned: { reason: '账号被封禁', short: '已封禁' },
   flattery: { reason: '迎合女性言论', short: '迎合女性' },
   temper: { reason: '简介臭脾气', short: '简介臭脾气' },
-  zero: { reason: '没有发布过作品', short: '没发过作品' },
-  inactive: { reason: '长期未更新', short: '长期未更新' },
-  muted: { reason: '疑似被禁言', short: '疑似禁言' },
+  muted: { reason: '禁言中', short: '禁言中' },
+  restricted: { reason: '禁止关注', short: '禁止关注' },
   canceled: { reason: '账号已注销', short: '已注销' },
+  private: { reason: '私密账户', short: '私密账户' },
+  zero: { reason: '主页无作品', short: '主页无作品' },
+  inactive: { reason: '长期未更新', short: '长期未更新' },
+  fewWorks: { reason: '作品数低于阈值', short: '作品少' },
   notFollowingBack: { reason: '没有回关我', short: '没回关' },
-  private: { reason: '私密账号', short: '私密' },
   business: { reason: '企业或营销号', short: '企业营销' },
   lowFollowers: { reason: '粉丝数低于阈值', short: '粉丝少' },
   keyword: { reason: '命中自定义关键词', short: '关键词' },
@@ -47,27 +49,33 @@ export const conditionColor = (key) => `var(--c-${key})`;
 /** 依据按优先级排列；旧版本的结果没有排过 */
 export const ranked = (evidence) => [...evidence].sort((a, b) => ORDER.indexOf(a.code) - ORDER.indexOf(b.code));
 export const codesOf = (user) => user.evidence.map((e) => e.code);
-/** 圆点按哪个条件着色：命中多条时取排在最前的；正按某个条件查看时，符合的人用那个条件的颜色 */
-export const tintOf = (codes, filter) => (codes.includes(filter) ? filter : ORDER.find((k) => codes.includes(k)));
+/** 命中的分类：每人只归一类，决定计数、筛选和颜色 */
+export const categoryOf = (codes) => ORDER.find((k) => codes.includes(k));
+export const inCategory = (user, key) => key === 'all' || categoryOf(codesOf(user)) === key;
 /** 同一颜色的排在一起，组内保持原顺序 */
 export const byCondition = (ids, codes) => {
-  const rank = new Map(ids.map((id) => [id, ORDER.indexOf(tintOf(codes.get(id) ?? []))]));
+  const rank = new Map(ids.map((id) => [id, ORDER.indexOf(categoryOf(codes.get(id) ?? []))]));
   return [...ids].sort((a, b) => rank.get(a) - rank.get(b));
 };
-/** 每个条件的命中人数，同一人可计入多条 */
+/** 各类的命中人数，同一人只计入一类 */
 export function tally(codeLists, conditions) {
   const count = new Map();
-  for (const codes of codeLists) for (const key of codes) count.set(key, (count.get(key) ?? 0) + 1);
+  for (const key of codeLists.map(categoryOf)) count.set(key, (count.get(key) ?? 0) + 1);
   return ORDER.filter((key) => conditions.includes(key)).map((key) => ({ key, count: count.get(key) ?? 0 }));
 }
 
-/** 条件名称；粉丝少的带上阈值 */
-export const conditionLabel = (key, params) => (key === 'lowFollowers' && params?.minFollowers != null ? `粉丝少于${params.minFollowers}` : CONDITIONS[key].short);
-export const evidenceLabel = (e) => conditionLabel(e.code, { minFollowers: e.threshold });
+/** 条件名称；粉丝少、作品少的带上阈值 */
+export const conditionLabel = (key, params) => {
+  if (key === 'lowFollowers' && params?.minFollowers != null) return `粉丝少于${params.minFollowers}`;
+  if (key === 'fewWorks' && params) return `作品少于${params.minWorks ?? 50}`;
+  return CONDITIONS[key].short;
+};
+export const evidenceLabel = (e) => conditionLabel(e.code, { minFollowers: e.threshold, minWorks: e.threshold });
 export const SOURCES = { nickname: '昵称', signature: '简介', post: '作品标题' };
 /** 不引用原文的依据，用一句话说明 */
 export function evidenceText(e) {
-  if (e.code === 'zero') return `作品 ${e.aweme_count} 个`;
+  if (e.code === 'zero') return e.aweme_count ? `主页看不到作品，资料显示有 ${formatNumber(e.aweme_count)} 个，已被对方隐藏` : '主页显示 0 个作品';
+  if (e.code === 'fewWorks') return `作品 ${formatNumber(e.aweme_count)} 个，少于 ${formatNumber(e.threshold)}`;
   if (e.code === 'lowFollowers') return `粉丝 ${formatNumber(e.follower_count)}，低于 ${formatNumber(e.threshold)}`;
   if (e.code === 'business') return [e.verify && `认证：${e.verify}`, e.commerce && '开通了橱窗'].filter(Boolean).join('，');
   if (e.code === 'inactive' && e.last_post) return `最后一个作品：${formatDate(e.last_post.created_at)}（${formatNumber(e.days)} 天前）${e.last_post.aweme_id ? `《${e.last_post.title || '无标题'}》` : ''}`;
@@ -96,8 +104,8 @@ export function excerpt(text, matched, pad = 12) {
 }
 
 /** 选好的条件转成扫描参数，只带用得到的 */
-export function ruleParams({ conditions, mode, days, minFollowers, protectMutual, customKeywords, sensitivity, scanPosts }, words) {
-  const params = { conditions: [...conditions], mode, protectMutual, days, minFollowers };
+export function ruleParams({ conditions, mode, days, minFollowers, minWorks, protectMutual, customKeywords, sensitivity, scanPosts }, words) {
+  const params = { conditions: [...conditions], mode, protectMutual, days, minFollowers, minWorks };
   if (conditions.includes('bio')) Object.assign(params, { keywords: [...words], sensitivity, scanPosts });
   if (conditions.includes('keyword')) params.customKeywords = [...customKeywords];
   return params;
@@ -106,7 +114,7 @@ export function ruleParams({ conditions, mode, days, minFollowers, protectMutual
 export function rulesChanged(before, after) {
   const key = (p) => {
     const has = (k) => p.conditions.includes(k);
-    return JSON.stringify([ORDER.filter(has), p.conditions.length > 1 && p.mode === 'all', p.protectMutual !== false, has('inactive') && (p.days ?? 90), has('lowFollowers') && (p.minFollowers ?? 100),
+    return JSON.stringify([ORDER.filter(has), p.conditions.length > 1 && p.mode === 'all', p.protectMutual !== false, has('inactive') && (p.days ?? 90), has('lowFollowers') && (p.minFollowers ?? 100), has('fewWorks') && (p.minWorks ?? 50),
       has('bio') && [p.keywords ?? [], p.sensitivity ?? 'standard', p.scanPosts !== false], has('keyword') && p.customKeywords]);
   };
   return key(before) !== key(after);
@@ -128,20 +136,23 @@ export function wordListError(words) {
 }
 
 /** 预览只看本地资料；这些条件扫描时还要读资料或作品，预览人数只是下限 */
-export const previewIncomplete = (key, { scanPosts }) => ['zero', 'inactive', 'banned', 'canceled', 'muted'].includes(key) || (['bio', 'flattery'].includes(key) && scanPosts);
+export const previewIncomplete = (key, { scanPosts }) => ['zero', 'inactive', 'fewWorks', 'banned', 'canceled', 'muted', 'restricted'].includes(key) || (['bio', 'flattery'].includes(key) && scanPosts);
 
 /**
  * 只用本地已有资料判断，供选条件时点亮点阵；正式结果以扫描为准。
  * 耗时的文本匹配由预览线程计算。返回 (user) => 符合的条件键数组
  */
-export function previewer({ days, minFollowers, bioHits, flatteryHits, temperHits, keywordHits }, now = Date.now() / 1000) {
+export function previewer({ days, minFollowers, minWorks, bioHits, flatteryHits, temperHits, keywordHits }, now = Date.now() / 1000) {
   const tests = {
     bio: (u) => bioHits.has(u.sec_uid),
     flattery: (u) => flatteryHits.has(u.sec_uid),
     temper: (u) => temperHits.has(u.sec_uid),
-    zero: (u) => u.aweme_count === 0,
+    // 作品全被隐藏的，主页同样显示 0
+    zero: (u) => u.aweme_count === 0 || (u.aweme_count > 0 && !u.secret && u.works_rev === 2 && u.recent_posts?.length === 0),
     inactive: (u) => u.aweme_count !== 0 && u.last_post_at > 0 && now - u.last_post_at > days * DAY,
+    fewWorks: (u) => u.aweme_count != null && u.aweme_count < minWorks,
     muted: (u) => Boolean(u.muted),
+    restricted: (u) => /禁止关注/.test(u.notice ?? ''),
     canceled: (u) => Boolean(u.canceled),
     banned: (u) => Boolean(u.banned),
     notFollowingBack: (u) => u.follower_status === 0,
@@ -170,15 +181,15 @@ export function estimateScan(people, { conditions, days, protectMutual, scanPost
     // 旧版读作品会漏，那时读到的只能说明“没有停更”
     const worksKept = fresh(u.works_checked_at) && Array.isArray(u.recent_posts) && (u.works_rev === 2 || now - (u.last_post_at ?? 0) <= days * DAY);
     const count = cached ? u.aweme_count : null;
-    const needsProfile = ['zero', 'banned', 'canceled', 'muted'].some(has) || (has('inactive') && terminal);
-    const profile = needsProfile && (!cached || !Array.isArray(u.profile_evidence) || (has('zero') && count == null && !terminal));
+    const needsProfile = ['zero', 'fewWorks', 'banned', 'canceled', 'muted', 'restricted'].some(has) || (has('inactive') && terminal);
+    const profile = needsProfile && (!cached || !Array.isArray(u.profile_evidence) || ((has('zero') || has('fewWorks')) && count == null && !terminal));
     let least = Number(profile);
     let most = least;
     // 只为确认有没有作品时先读作品，看得到作品就不再读资料
-    const worksFirst = !['banned', 'canceled', 'muted'].some(has) && !terminal;
+    const worksFirst = !['banned', 'canceled', 'muted', 'restricted', 'fewWorks'].some(has) && !terminal;
     // 缓存里没存过作品的要重读
     const needsTitles = (has('bio') || has('flattery')) && scanPosts && !bioHits.has(u.sec_uid);
-    if ((has('inactive') || needsTitles) && !worksKept) {
+    if ((has('inactive') || has('zero') || needsTitles) && !worksKept) {
       // 资料要重读时，读到之前不知道是否已注销、封禁或没有作品
       if (profile && worksFirst && worksKept && u.recent_posts.length) least = most = 0;
       else if (profile) most++;
@@ -217,6 +228,7 @@ export function loadSaved(accountId) {
     sensitivity: 'standard',
     scanPosts: true,
     minFollowers: 100,
+    minWorks: 50,
     protectMutual: true,
     alts: true,
     customKeywords: [],

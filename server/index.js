@@ -11,7 +11,7 @@ import { createQueue } from './jobs.js';
 import { registerSync } from './sync.js';
 import { altsOf } from './alts.js';
 import { listCleanups, cleanupDetail, exportCleanups, importCleanups, collectedAuthors, deleteCleanup, startCleanupUnfollow, startCleanupUncollect, startCleanupRefollow } from './cleanups.js';
-import { recheckOldStance, recheckOldWorks, reviseScan, registerClean } from './clean.js';
+import { recheckOldStance, recheckOldStatus, recheckOldWorks, reviseScan, registerClean } from './clean.js';
 import { registerWrites } from './douyin.js';
 
 const {version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
@@ -95,7 +95,7 @@ export async function createApp({demo=false,port=5178,dataDir=process.env.DM_DAT
   const worlds=new Map(), waiting=new Set(), watching=new Set();
   const queue=createQueue({db,emit,getSession,demo,dataDir,onSessionInvalid:async(id,e)=>{if(await invalidate(id,e)===false)throw Error('浏览器窗口未能弹出');}});
   registerSync(queue);registerClean(queue);registerWrites(queue);
-  recheckOldWorks(db);recheckOldStance(db);
+  recheckOldWorks(db);recheckOldStance(db);recheckOldStatus(db);
   // 返回 false 表示需要用户处理但窗口没能弹出，下次重新连接会再试。
   async function invalidate(id,e,s=sessions.get(id)){
     if(closing || !s || sessions.get(id)!==s)return;

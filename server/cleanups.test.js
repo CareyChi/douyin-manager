@@ -18,7 +18,7 @@ function fixture(t){
   const job=(id,type,params={},created_at=1,owner=account,status='done',targets=[])=>db.jobs.put({id,account_id:owner,type,params,created_at,status,targets,finished_at:status==='done'?created_at+1:null,prepared:1});
   const item=(job_id,target_id,status,snapshot=null,done_at=null,message=null)=>db.job_items.put({job_id,target_id,status,snapshot,done_at,message});
   const hit=k=>({status:'hit',user:{sec_uid:k,nickname:'用户'+k,signature:'原简介',avatar:'https://img.example/p',last_post_at:42,
-    localPath:'D:\\secrets\\data',cookie:'never-export'},reasons:['私密账号'],evidence:[{code:'private',reason:'私密账号',detail:'已设为私密',credential:'never-export'}]});
+    localPath:'D:\\secrets\\data',cookie:'never-export'},reasons:['私密账户'],evidence:[{code:'private',reason:'私密账户',detail:'已设为私密',credential:'never-export'}]});
   job(scan,'scan',{conditions:['private'],autoUnfollow:false,secret:'never-export'});
   for(const id of ['d','f','s','p','k','r','x','t','z'])item(scan,id,'done',hit(id),2);
   item(scan,'unknown','failed',{status:'unknown'},2,'资料读取失败');item(scan,'clear','done',{status:'clear'},2);
