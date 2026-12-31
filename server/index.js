@@ -10,7 +10,7 @@ import { openDb } from './db.js';
 import { createQueue } from './jobs.js';
 import { registerSync } from './sync.js';
 import { altsOf } from './alts.js';
-import { listCleanups, cleanupDetail, exportCleanups, importCleanups, collectedAuthors, deleteCleanup, startCleanupUnfollow, startCleanupUncollect, startCleanupRefollow } from './cleanups.js';
+import { resumeCleanup, listCleanups, cleanupDetail, exportCleanups, importCleanups, collectedAuthors, deleteCleanup, startCleanupUnfollow, startCleanupUncollect, startCleanupRefollow } from './cleanups.js';
 import { reviseScan, registerClean } from './clean.js';
 import { registerWrites } from './douyin.js';
 
@@ -274,6 +274,11 @@ export async function createApp({demo=false,port=5178,dataDir=process.env.DM_DAT
       r=/^\/api\/cleanups\/([^/]+)$/.exec(p);
       if(r&&m==='GET')return ok(cleanupDetail(db,r[1]));
       if(r&&m==='DELETE')return ok(deleteCleanup(db,r[1]));
+      r=/^\/api\/cleanups\/([^/]+)\/resume$/.exec(p);
+      if(r&&m==='POST'){
+        const b=await bodyOf(req);account(b.account);await getSession(b.account);
+        return ok(resumeCleanup(db,queue,r[1],b.account));
+      }
       r=/^\/api\/cleanups\/([^/]+)\/unfollow$/.exec(p);
       if(r&&m==='POST'){
         const b=await bodyOf(req,peopleLimit);account(b.account);await getSession(b.account);

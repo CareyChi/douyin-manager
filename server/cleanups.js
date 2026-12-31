@@ -1,4 +1,4 @@
-import { clearAuthors } from './uncollect.js';
+import { clearAuthors, syncing } from './uncollect.js';
 // 导入只保存审核快照；只有用户显式确认后才创建操作任务。
 const final = ['done','failed','canceled'];
 const marks = ['hit','clear','protected','failed','todo'];
@@ -41,7 +41,7 @@ function safeMessage(v){
 function options(p){
   obj(p);return {days:num(p.days),minFollowers:num(p.minFollowers),minWorks:num(p.minWorks??defaults.minWorks),protectMutual:bool(p.protectMutual),
     sensitivity:one(p.sensitivity,['low','standard','high']),scanPosts:bool(p.scanPosts),
-    customKeywords:arr(p.customKeywords,256).map(keyword)};
+    ...(p.keywords!==undefined?{keywords:arr(p.keywords,256).map(keyword)}:{}),customKeywords:arr(p.customKeywords,256).map(keyword)};
 }
 function evidence(v){
   obj(v);const e={code:one(v.code,keys),reason:str(v.reason,512)};
@@ -91,9 +91,9 @@ function readRecord(v){
   check(dots.every(([k,m])=>m!=='hit'&&m!=='failed'||seen.has(k)));
   const whitelist=arr(v.whitelist===undefined?[]:v.whitelist,10000).map(w=>{obj(w);return {sec_uid:userId(w.sec_uid),nickname:str(w.nickname,1024),avatar:image(w.avatar)};});
   unique(whitelist.map(w=>w.sec_uid));
-  const processed=dots.filter(d=>d[1]!=='todo').length;check(processed>0);
+  const processed=dots.filter(d=>d[1]!=='todo').length;check(processed>0||v.status==='paused'&&dots.length>0);
   return {id:recordId,imported:true,account:{sec_uid:v.account.sec_uid===null?null:userId(v.account.sec_uid),nickname:str(v.account.nickname,1024)},
-    conditions,mode:one(v.mode,['any','all']),params:options(v.params),status:one(v.status,final),created_at:num(v.created_at),finished_at:time(v.finished_at),
+    conditions,mode:one(v.mode,['any','all']),params:options(v.params),status:one(v.status,[...final,'paused']),created_at:num(v.created_at),finished_at:time(v.finished_at),
     total:dots.length,processed,hits:hits_list.length,unfollowed:hits_list.filter(h=>h.outcome==='done').length,
     failed:hits_list.filter(h=>h.outcome==='failed').length,unknown:unknown_list.length,runs,hits_list,unknown_list,dots,whitelist};
 }
@@ -134,7 +134,7 @@ const mark=`CASE WHEN i.status='failed' THEN 'failed' WHEN i.status NOT IN ('don
 function localList(db,filter,arg){
   const query=`WITH scans AS (
     SELECT j.id,j.account_id,j.created_at,j.finished_at,j.status,j.params,a.sec_uid,a.nickname FROM jobs j
-    JOIN accounts a ON a.id=j.account_id WHERE j.type='scan' AND j.status IN ('done','failed','canceled') AND `+filter+`
+    JOIN accounts a ON a.id=j.account_id WHERE j.type='scan' AND j.status IN ('done','failed','canceled','paused') AND `+filter+`
   ), `+chain+`,
   changes AS (SELECT l.scan,sum(l.outcome='done') AS unfollowed,sum(l.outcome='failed') AS failed FROM latest l
     JOIN job_items i ON i.job_id=l.scan AND i.target_id=l.target_id
@@ -146,10 +146,10 @@ function localList(db,filter,arg){
     (SELECT count(*) FROM job_items i INDEXED BY ix_cleanup_marks WHERE i.job_id=s.id AND i.status IN ('done','skipped') AND json_extract(i.snapshot,'$.status')='hit') AS hits,
     coalesce(c.unfollowed,0) AS unfollowed,coalesce(c.failed,0) AS failed
   FROM scans s LEFT JOIN changes c ON c.scan=s.id
-  WHERE EXISTS (SELECT 1 FROM job_items i WHERE i.job_id=s.id AND i.status IN ('done','failed','skipped'))`;
+  WHERE EXISTS (SELECT 1 FROM job_items i WHERE i.job_id=s.id AND (s.status='paused' OR i.status IN ('done','failed','skipped')))`;
   return db.raw.prepare(query).all(arg).map(({id,sec_uid,nickname,params,status,created_at,finished_at,total,processed,hits,unfollowed,failed,unknown})=>{
     const raw=JSON.parse(params),p=Array.isArray(raw)?{conditions:raw}:raw;
-    return {id,imported:false,account:{sec_uid,nickname},conditions:p.conditions,mode:p.mode??'any',params:options({...defaults,...p}),status,created_at,finished_at,total,processed,hits,unfollowed,failed,unknown};
+    return {id,imported:false,account:{sec_uid,nickname},conditions:p.conditions,mode:p.mode??'any',params:options({...defaults,...p,keywords:p.conditions.includes('bio')?p.keywords:undefined}),status,created_at,finished_at,total,processed,hits,unfollowed,failed,unknown};
   });
 }
 const missing=()=>error('清理记录不存在',404);
@@ -370,6 +370,38 @@ export function startCleanupRefollow(db,queue,body){
   if(targets.some(k=>!done.has(k)))throw error('名单已变化，含记录外或当前不是已取关的人，请重新核对',409);
   return queue.create({account,type:'follow',targets,params:{scan}});
 }
+export function resumeCleanup(db,queue,id,account){
+  const r=cleanupDetail(db,id),owner=db.accounts.get(account);
+  if(!owner?.sec_uid||owner.sec_uid!==r.account.sec_uid)throw error('账号与清理记录不一致',409);
+  if(r.status!=='paused')throw error('扫描未暂停',409);
+  if(!r.imported)return queue.resume(id);
+  if(db.jobs.get(id))throw error('任务编号已存在',409);
+  const hits=new Map(r.hits_list.map(h=>[h.sec_uid,h])),unknown=new Map(r.unknown_list.map(u=>[u.sec_uid,u]));
+  return db.tx(()=>{
+    mergeWhitelist(db,r,owner);
+    // 保留原名单顺序。让队列执行准备阶段，同步关注后只处理 pending。
+    db.jobs.put({id,account_id:account,type:'scan',status:'paused',created_at:now(),targets:r.dots.map(([k])=>k),
+      params:{...r.params,conditions:r.conditions,mode:r.mode,autoUnfollow:false,afterSync:syncing(db,account,'following')},total:r.total,done:r.processed-r.unknown,failed:r.unknown});
+    const put=db.raw.prepare('INSERT INTO job_items(job_id,target_id,status,snapshot,message,done_at) VALUES(?,?,?,?,?,?)');
+    const states={todo:'pending',hit:'done',clear:'done',protected:'skipped',failed:'failed'};
+    for(const [k,m] of r.dots){
+      const snap={status:m==='failed'?'unknown':m,sec_uid:k,reasons:[]};
+      if(m==='hit'){
+        const {reasons,evidence,outcome,run,message,done_at,...user}=hits.get(k);
+        Object.assign(snap,{user,reasons,evidence});
+      }
+      if(m==='failed'){
+        const {message,...user}=unknown.get(k);
+        snap.user=user;
+      }
+      put.run(id,k,states[m],m==='todo'?null:JSON.stringify(snap),unknown.get(k)?.message??null,m==='todo'?null:r.created_at);
+    }
+    db.raw.prepare('DELETE FROM cleanups WHERE id=?').run(id);
+    mergeOutcomes(db,r,cleanupDetail(db,id));
+    return queue.resume(id);
+  });
+}
+
 export function startCleanupUnfollow(db,queue,id,body){
   const {account,targets,protectMutual,uncollect,alts}=obj(body);
   if(typeof account!=='string'||typeof protectMutual!=='boolean'||[uncollect,alts].some(v=>v!=null&&typeof v!=='boolean')||!peopleList(targets))throw error('取关名单或保护设置无效');
@@ -377,6 +409,7 @@ export function startCleanupUnfollow(db,queue,id,body){
   if(local?.type==='scan'&&!final.includes(local.status))throw error('扫描尚未结束',409);
   const r=cleanupDetail(db,id),owner=db.accounts.get(account);
   if(!owner?.sec_uid||owner.sec_uid!==r.account.sec_uid)throw error('账号与清理记录不一致',409);
+  if(r.status==='paused')throw error('扫描尚未结束',409);
   const hits=new Map(r.hits_list.map(h=>[h.sec_uid,h])),active=new Set(r.active_targets),white=new Set(r.whitelist.map(w=>w.sec_uid));
   // 取关后又关注回来的（本机列表里有）可以再次取关。
   const removed=k=>hits.get(k).outcome==='done'&&!db.user_rel.get(account,'following',k);

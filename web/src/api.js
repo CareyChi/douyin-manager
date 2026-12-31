@@ -59,6 +59,7 @@ export const api = {
   cleanups: (account) => get('/api/cleanups', { account }),
   cleanup: (id) => get(`/api/cleanups/${seg(id)}`),
   importCleanups: (body) => post('/api/cleanups/import', body),
+  resumeCleanup: (id, account) => post(`/api/cleanups/${seg(id)}/resume`, { account }),
   unfollowCleanup: (id, body) => post(`/api/cleanups/${seg(id)}/unfollow`, body),
   alts: (account) => get('/api/cleanups/alts', { account }),
   collectedAuthors: (account) => get('/api/cleanups/collected', { account }),

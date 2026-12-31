@@ -437,6 +437,8 @@ async function applyJobRequest(send) {
   return getJob(job.id) ?? job;
 }
 
+export const resumeCleanup = (id, account) => applyJobRequest(() => api.resumeCleanup(id, account));
+
 export function startCleanupUnfollow(id, body) {
   return applyJobRequest(() => api.unfollowCleanup(id, body));
 }

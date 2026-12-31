@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { ArrowLeft, BookmarkX, Download, Trash2, Upload, UserMinus, UserPlus } from '@lucide/vue';
 import { useRoute, useRouter } from 'vue-router';
 import { api, on } from '../api.js';
-import { account, accounts, closeUser, confirm, connectAccount, dismissConfirm, getJob, jobList, openUser, selection, startCleanupUncollect, startCleanupUnfollow, startJob, switchAccount, toast } from '../stores.js';
+import { account, accounts, closeUser, confirm, connectAccount, dismissConfirm, getJob, jobList, openUser, selection, resumeCleanup, startCleanupUncollect, startCleanupUnfollow, startJob, switchAccount, toast } from '../stores.js';
 import { captureSubmission } from '../submission.js';
 import { formatDuration, formatNumber } from '../format.js';
 import { chooseAccount } from '../components/connectFlow.js';
@@ -28,7 +28,7 @@ const condition = ref('all'), outcome = ref('all'), limit = ref(60), hover = ref
 const busy = ref(false);
 const outcomes = { done: '已取关', failed: '取关失败', skipped: '跳过', pending: '未执行', kept: '保留', refollowed: '已重新关注' };
 const stamp = t => t ? new Date(t * 1000).toLocaleString('zh-CN', { hour12: false }) : '—';
-const phase = r => r.status === 'canceled' ? '扫描已取消' : r.status === 'failed' ? (r.processed < r.total ? '扫描中断' : '扫描有失败项') : '';
+const phase = r => r.status === 'paused' ? `已暂停 · 已查 ${r.processed}/${r.total}` : r.status === 'canceled' ? '扫描已取消' : r.status === 'failed' ? (r.processed < r.total ? '扫描中断' : '扫描有失败项') : '';
 const labels = r => r.conditions.map(c => conditionLabel(c, r.params));
 const sameSource = r => Boolean(r && account.value?.sec_uid && account.value.sec_uid === r.account.sec_uid);
 // 新建和继续操作还要求账号在线；已有任务掉线时照常显示。
@@ -158,7 +158,7 @@ function affects(j) {
   return Boolean(refollow) && (r.runs.includes(refollow) || getJob(refollow)?.params?.scan === r.id);
 }
 const offJob = on('job', j => {
-  if (j.account_id !== owner.value || !['scan','unfollow','follow'].includes(j.type) || !['done','canceled','failed'].includes(j.status) || !affects(j)) return;
+  if (j.account_id !== owner.value || !['scan','unfollow','follow'].includes(j.type) || !['done','canceled','failed','paused'].includes(j.status) || !affects(j)) return;
   clearTimeout(timer); timer = setTimeout(() => load(true), 120);
 });
 onBeforeUnmount(() => { ++generation; ++reading; clearTimeout(timer); offJob(); offReconnect(); });
@@ -170,6 +170,12 @@ async function withBusy(fn) {
   try { await fn(() => here(gen)); }
   catch(e) { if (here(gen)) toast(e.message, {type:'error'}); }
   finally { if (here(gen)) busy.value = false; }
+}
+function resumeScan() {
+  return withBusy(async valid => {
+    await resumeCleanup(record.value.id, owner.value);
+    if (valid()) await router.push('/clean');
+  });
 }
 function remove(r) {
   if (!r.imported) return;
@@ -333,7 +339,7 @@ const actions = computed(() => condition.value === 'unknown' || run.value ? [] :
 
 <template>
   <PageShell :title="recordId ? '清理回看' : '清理记录'" :count="recordId ? null : records.length" :state="state"
-    :error="error" empty-title="还没有清理记录" empty-message="扫描结束后，已检查过的清理会出现在这里。也可以导入已有的 JSON 记录。"
+    :error="error" empty-title="还没有清理记录" empty-message="暂停或结束的扫描会出现在这里。也可以导入已有的 JSON 记录。"
     :actions="actions" :select-all="eligible.length ? () => eligible : undefined" :total="selection.size + unselected" :unit="hidden ? '人 · 另有 ' + formatNumber(hidden) + ' 人未显示' : '人'" @retry="load()">
     <template #tools>
       <UiButton :icon="ArrowLeft" variant="ghost" @click="$router.push(recordId ? home : '/clean')">{{ recordId ? '记录列表' : '清理关注' }}</UiButton>
@@ -362,12 +368,13 @@ const actions = computed(() => condition.value === 'unknown' || run.value ? [] :
           <p>已查 {{ formatNumber(record.processed) }} / {{ formatNumber(record.total) }} · 命中 {{ record.hits }} · 已取关 {{ record.unfollowed }} · 失败 {{ record.failed }} · 未能判断 {{ record.unknown }}</p>
           <p>{{ [...labels(record), ...parameters].join(' · ') }}</p>
         </div>
+        <UiButton v-if="record.status === 'paused' && sameLogin(record)" variant="solid" :disabled="busy" @click="resumeScan">继续扫描</UiButton>
         <UiButton v-if="canAudit && !run && !auditing" variant="solid" :disabled="busy" @click="enterAudit">审核并取关</UiButton>
         <UiButton v-if="auditing" :disabled="busy" @click="exitAudit">退出审核</UiButton>
         <UiButton v-if="record.imported" variant="ghost" :icon="Trash2" :disabled="busy || !!record.active_targets?.length" @click="remove(record)">删除导入记录</UiButton>
       </div>
       <div v-if="!canFollow" class="filters">
-        <span>登录 {{ record.account.nickname || '来源账号' }} 后可取关或重新关注</span>
+        <span>登录 {{ record.account.nickname || '来源账号' }} 后可{{ record.status === 'paused' ? '继续扫描' : '取关或重新关注' }}</span>
         <UiButton size="sm" @click="loginSource">登录账号</UiButton>
       </div>
       <HistoryRun v-if="run" :key="run.id" :job="run" :people="picks" @close="submitted = null; load(true)" />

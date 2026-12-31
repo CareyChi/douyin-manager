@@ -19,11 +19,11 @@ const limit = ref(50);
 const read = () => api.cleanups(owner).then((list) => (records.value = list), (e) => (failed.value = e.message));
 read();
 // 打开期间结束的扫描也能导出
-onBeforeUnmount(on('job', (j) => j.type === 'scan' && j.account_id === owner && ['done', 'failed', 'canceled'].includes(j.status) && read()));
+onBeforeUnmount(on('job', (j) => j.type === 'scan' && j.account_id === owner && read()));
 
 const stamp = (t) => new Date(t * 1000).toLocaleString('zh-CN', { hour12: false });
 const chosen = computed(() => (records.value ?? []).filter((r) => picked.value.has(r.id)));
-const pending = computed(() => activeJobs.value.filter((j) => j.type === 'scan' && j.account_id === owner).length);
+const pending = computed(() => activeJobs.value.filter((j) => j.type === 'scan' && j.account_id === owner && !records.value?.some(r => r.id === j.id)).length);
 function toggle(id) {
   const next = new Set(picked.value);
   if (!next.delete(id)) next.add(id);
@@ -63,7 +63,7 @@ async function submit() {
           <button type="button" role="checkbox" :aria-checked="picked.has(r.id)" :class="{ on: picked.has(r.id) }" @click="toggle(r.id)">
             <span class="box"><Check v-if="picked.has(r.id)" :size="14" aria-hidden="true" /></span>
             <span class="what">
-              <span><span class="swipe" :class="{ 'is-on': picked.has(r.id) }">{{ stamp(r.created_at) }}</span><span v-if="r.imported" class="aux"> 导入 · {{ r.account.nickname }}</span></span>
+              <span><span class="swipe" :class="{ 'is-on': picked.has(r.id) }">{{ stamp(r.created_at) }}<template v-if="r.status === 'paused'"> · 已暂停 {{ r.processed }}/{{ r.total }}</template></span><span v-if="r.imported" class="aux"> 导入 · {{ r.account.nickname }}</span></span>
               <span class="aux ellipsis">{{ r.conditions.map((c) => conditionLabel(c, r.params)).join('、') }}</span>
             </span>
             <span class="aux numbers">命中 {{ formatNumber(r.hits) }}<br />已取关 {{ formatNumber(r.unfollowed) }}</span>
@@ -72,7 +72,7 @@ async function submit() {
         <LoadMore :has-more="limit < records.length" @more="limit += 50" />
       </ul>
       <p v-if="!records.length" class="muted">还没有可导出的记录</p>
-      <p v-if="pending" class="aux note">{{ pending }} 个扫描还没结束，结束或取消后可导出</p>
+      <p v-if="pending" class="aux note">{{ pending }} 个扫描暂不可导出，生成名单后可暂停导出</p>
       <p v-if="records.length" class="aux note">文件含昵称、判断依据和白名单，未加密，请妥善保存</p>
     </template>
   </FormDialog>

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openDb} from './db.js';
-import {listCleanups,cleanupDetail,exportCleanups,importCleanups,deleteCleanup,startCleanupUnfollow,startCleanupUncollect,collectedAuthors,startCleanupRefollow} from './cleanups.js';
+import {resumeCleanup,listCleanups,cleanupDetail,exportCleanups,importCleanups,deleteCleanup,startCleanupUnfollow,startCleanupUncollect,collectedAuthors,startCleanupRefollow} from './cleanups.js';
 
 import {createQueue} from './jobs.js';
 import {registerClean} from './clean.js';
@@ -344,4 +344,36 @@ test('取消喜欢、收藏：取关后自动执行，也可随时从记录执�
   for(const id of both)q.resume(id);await idle();
   assert.equal(count(two),0);assert.equal(liked(two),0);assert.equal(count(three),n);
   assert(q.list({limit:99}).rows.every(j=>j.status==='done'),JSON.stringify(q.list({limit:99}).rows));
+});
+
+
+test('暂停扫描跨库续扫，保留已查结果，仅处理剩余名单',async t=>{
+  const {db:a,job,item,hit}=fixture(t),b=openDb(':memory:');
+  const w=createDemoWorld('two'),s=demoSession({world:w}),k='demo-u-5';
+  const q=createQueue({db:b,demo:true,getSession:async()=>s});registerClean(q);
+  t.after(async()=>{await q.close();await s.close();b.close();});
+  a.accounts.put({id:account,sec_uid:w.self.sec_uid,mode:'profile',nickname:'来源'});
+  b.accounts.put({id:'B',sec_uid:w.self.sec_uid,mode:'profile',nickname:'目标'});
+  job('paused','scan',{conditions:['private'],autoUnfollow:true},1,account,'paused');
+  item('paused','old','done',hit('old'),2);
+  item('paused',k,'pending');
+  const file=exportCleanups(a,account,'paused');
+  importCleanups(b,file);
+  assert.equal(importCleanups(b,file).skipped,1);
+  assert.throws(()=>resumeCleanup(b,q,'paused','other'),/账号/);
+  assert.equal(q.list().total,0);
+  b.users.put({sec_uid:k,uid:w.people.get(k).uid,nickname:'样本'});
+  b.user_rel.put({account_id:'B',kind:'following',sec_uid:k,mutual:false});
+  b.markSynced('B','following',Math.floor(Date.now()/1000));
+  resumeCleanup(b,q,'paused','B');
+  for(let i=0;i<800&&['queued','running'].includes(q.get('paused').status);i++)await sleep(5);
+  const result=q.get('paused');
+  assert.equal(result.status,'done',result.message);
+  assert.equal(result.done,2);
+  assert.equal(result.params.autoUnfollow,false);
+  assert.equal(result.items[1].status,'done');
+  assert.equal(cleanupDetail(b,'paused').hits_list[0].sec_uid,'old');
+  assert.equal(listCleanups(b,'B').length,1);
+  assert.equal(importCleanups(b,file).skipped,1);
+  assert.equal(q.list().total,1);
 });
