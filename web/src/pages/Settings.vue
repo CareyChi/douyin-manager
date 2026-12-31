@@ -115,6 +115,12 @@ function toggle(group, key, on, fallback) {
   save(group, patch);
 }
 
+const DAILY = [
+  { key: 'writeDailyLimit', label: '取关、取消点赞、删除等', unit: '次', start: 200, step: 10 },
+  { key: 'readPageDailyLimit', label: '读取列表', unit: '页', start: 500, step: 50 },
+  { key: 'readDetailDailyLimit', label: '检查用户', unit: '次', start: 5000, step: 100 },
+];
+
 // ---- 限流冷却 ----
 
 const now = useNow();
@@ -348,16 +354,6 @@ const setPath = (event) => {
             </div>
           </SettingRow>
 
-          <SettingRow title="每天限量吗" :saved="saved.daily" :error="errors.daily">
-            <UiSwitch :model-value="form.writeDailyLimit > 0" label="每日上限" @update:model-value="toggle('daily', 'writeDailyLimit', $event, 200)">
-              每日上限
-            </UiSwitch>
-            <div v-if="form.writeDailyLimit > 0" class="line rise">
-              <span>每天最多</span>
-              <NumberInput :model-value="form.writeDailyLimit" :min="1" :step="10" label="每日上限数量" suffix="次" @update:model-value="setNumber('daily', 'writeDailyLimit', Math.round($event))" />
-            </div>
-          </SettingRow>
-
           <SettingRow title="读取列表时每页等多久" :saved="saved.readPage" :error="errors.readPage">
             <div class="line">
               <NumberInput :model-value="form.readPageMinSeconds" :step="0.5" label="翻页最短间隔" suffix="秒" @update:model-value="setRange('readPage', 'min', $event)" />
@@ -383,6 +379,18 @@ const setPath = (event) => {
               <NumberInput :model-value="form.readRestEvery" :min="1" :step="50" label="休息前检查次数" suffix="次" @update:model-value="setNumber('readRest', 'readRestEvery', Math.round($event))" />
               <span>休息</span>
               <NumberInput :model-value="form.readRestSeconds" :step="60" label="检查休息时长" suffix="秒" @update:model-value="setNumber('readRest', 'readRestSeconds', $event)" />
+            </div>
+          </SettingRow>
+
+          <SettingRow title="每天限量吗" :saved="saved.daily" :error="errors.daily">
+            <div v-for="d in DAILY" :key="d.key" class="line">
+              <UiSwitch :model-value="form[d.key] > 0" :label="`${d.label}每日上限`" @update:model-value="toggle('daily', d.key, $event, d.start)">
+                {{ d.label }}
+              </UiSwitch>
+              <template v-if="form[d.key] > 0">
+                <span class="muted">每天最多</span>
+                <NumberInput :model-value="form[d.key]" :min="1" :step="d.step" :label="`${d.label}每日上限数量`" :suffix="d.unit" @update:model-value="setNumber('daily', d.key, Math.round($event))" />
+              </template>
             </div>
           </SettingRow>
         </div>

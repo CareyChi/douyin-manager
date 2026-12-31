@@ -7,8 +7,8 @@ const finalStates = new Set(['done','failed','canceled']);
 const localDay = () => new Date().toLocaleDateString('sv-SE');
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const options = {
-  writeMinSeconds:2, writeMaxSeconds:3, writeBatchSize:0, writeBatchRestSeconds:0, writeDailyLimit:0,
-  readPageMinSeconds:1.5, readPageMaxSeconds:3, readDetailMinSeconds:1.5, readDetailMaxSeconds:3,
+  writeMinSeconds:2.5, writeMaxSeconds:4, writeBatchSize:0, writeBatchRestSeconds:0, writeDailyLimit:0,
+  readPageMinSeconds:1.5, readPageMaxSeconds:3, readPageDailyLimit:0, readDetailMinSeconds:1.5, readDetailMaxSeconds:3, readDetailDailyLimit:0,
   readRestEvery:0, readRestSeconds:900,
 };
 const publicCols='id,account_id,type,params,status,total,done,failed,created_at,finished_at,message,resume_at,'+
@@ -254,7 +254,7 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
         const key=r.account_id, lane=h.lane??h.kind;
         if(lanes.has(key+' '+lane)) continue;
         // 同账号排队任务不能绕过风控暂停；用户处理后继续或取消受限任务。
-        // 读取限流只影响自己那条通道，其余受限影响全部。
+        // 读取限流、每日上限只影响自己那条通道，其余受限影响全部。
         if(guarded.has(key+' all')||guarded.has(key+' '+lane)) continue;
         // 已取消的在途请求仍可能收到账号风控回执。留置到下一个写任务，由用户手动继续；
         // 即使当时没有排队任务或中间重启，也不能吞掉这次限制。
@@ -302,9 +302,9 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
       const plans=sql("SELECT json_extract(state, '$.pace.' || ?) AS record FROM jobs WHERE account_id=? AND json_extract(state,'$.pace.' || ?) IS NOT NULL").all(kind,j.account_id,kind);
       let last=0, count=0, today=0;
       for(const {record} of plans){const p=JSON.parse(record); last=Math.max(last,p.at); count+=p.count; if(p.day===day) today+=p.today;}
-      const limit=kind==='write'?setting('writeDailyLimit'):0;
+      const limit=setting(prefix+'DailyLimit');
       if(limit>0 && today>=limit)
-        throw Object.assign(Error('已达到每日写入上限'),{kind:'daily-limit'});
+        throw Object.assign(Error('已达到每日'+{write:'写入',page:'翻页',detail:'检查'}[kind]+'上限'),{kind:'daily-limit'});
       const every=kind==='write'?setting('writeBatchSize'):kind==='detail'?setting('readRestEvery'):0;
       const rest=count && every && count%every===0?setting(kind==='write'?'writeBatchRestSeconds':'readRestSeconds'):0;
       const key=JSON.stringify([last,count,min,max,every,rest]);
@@ -396,7 +396,8 @@ export function createQueue({db, emit=()=>{}, getSession, onSessionInvalid, demo
     const until=limited?now()+1800:null;
     const automatic=limited && hits<=3 && !closed && j.status==='running';
     db.tx(()=>{
-      setState(id,'guard',limited?h.lane??h.kind:true);
+      // 读取限流和每日上限只挡住同一通道，其余受限挡住全部。
+      setState(id,'guard',limited||e.kind==='daily-limit'?h.lane??h.kind:true);
       if(until){setState(id,'cooldownUntil',until);setState(id,'limitReads',reads);}
       sql('UPDATE jobs SET limit_hits=? WHERE id=?').run(hits,id);
       setStatus(id,'paused',e.message || '请处理账号状态后继续',automatic?until:null);

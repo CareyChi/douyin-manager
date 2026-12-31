@@ -19,8 +19,8 @@ const DIST=path.resolve(import.meta.dirname,'../dist');
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon','.woff2':'font/woff2'};
 const clients=new Set();
 const defaults={theme:'system',keywords:[],browser_path:'',
-  writeMinSeconds:2,writeMaxSeconds:3,writeBatchSize:0,writeBatchRestSeconds:0,writeDailyLimit:0,
-  readPageMinSeconds:1.5,readPageMaxSeconds:3,readDetailMinSeconds:1.5,readDetailMaxSeconds:3,readRestEvery:0,readRestSeconds:900};
+  writeMinSeconds:2.5,writeMaxSeconds:4,writeBatchSize:0,writeBatchRestSeconds:0,writeDailyLimit:0,
+  readPageMinSeconds:1.5,readPageMaxSeconds:3,readPageDailyLimit:0,readDetailMinSeconds:1.5,readDetailMaxSeconds:3,readDetailDailyLimit:0,readRestEvery:0,readRestSeconds:900};
 export function emit(type,data){
   if(!['account','job','job-item','scan-hit'].includes(type)) throw Error('未知事件');
   const line='event: '+type+'\ndata: '+JSON.stringify(data)+'\n\n';
@@ -64,7 +64,7 @@ function validateSettings(current,patch){
   const numeric=Object.keys(defaults).filter(k=>typeof defaults[k]==='number');
   for(const [k,v] of Object.entries(patch)){
     valid(Object.hasOwn(defaults,k),'未知设置：'+k);
-    if(numeric.includes(k)){valid(typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1e7,'间隔或限额无效');if(['readRestEvery','writeBatchSize','writeDailyLimit'].includes(k))valid(Number.isSafeInteger(v));}
+    if(numeric.includes(k)){valid(typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1e7,'间隔或限额无效');if((['readRestEvery','writeBatchSize'].includes(k)||k.endsWith('DailyLimit')))valid(Number.isSafeInteger(v));}
     if(k==='theme')valid(['system','light','dark'].includes(v),'主题无效');
     if(k==='keywords')valid(Array.isArray(v)&&v.length<=256&&v.every(x=>typeof x==='string'&&x.trim().length&&x.trim().length<=64),'关键词无效：每个 1–64 字，最多 256 个');
     if(k==='browser_path')valid(typeof v==='string'&&v.length<=1024&&!v.includes('\0'),'浏览器路径无效');

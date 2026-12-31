@@ -207,7 +207,7 @@ async function detail(ctx,sec_uid,edge,rules,now,since) {
   const worksFirst=assessed.worksFirst();
   if(profileDue()&&worksFirst&&!worksFresh){
     // 对方注销、封禁时作品接口可能报错，改由资料判断；需要暂停任务的错误照常抛出。
-    try{await readWorks();}catch(e){ctx.checkpoint();if(!(e instanceof Error)||e.name==='AbortError'||['limited','captcha','login','disconnected'].includes(e.kind))throw e;}
+    try{await readWorks();}catch(e){ctx.checkpoint();if(!(e instanceof Error)||e.name==='AbortError'||['limited','captcha','login','disconnected','daily-limit'].includes(e.kind))throw e;}
   }
   if(profileDue()&&!(worksFirst&&user.recent_posts?.length)) await readProfile();
   if(empty())user.recent_posts=[];
@@ -362,7 +362,7 @@ export function registerClean(queue) {
         try{found=await detail(ctx,id,getEdge(id),config,now,config.since);}
         catch(e){
           ctx.checkpoint();
-          if(!e||typeof e!=='object'||['limited','captcha','login','banned','disconnected'].includes(e.kind)||e.name==='AbortError')throw e;
+          if(!e||typeof e!=='object'||['limited','captcha','login','banned','disconnected','daily-limit'].includes(e.kind)||e.name==='AbortError')throw e;
           await unchanged(true);
           out=excluded(config)??{status:'failed',message:'未能判断：'+(e.message||'请求失败'),snapshot:{status:'unknown',sec_uid:id,reasons:[]}};
           continue;

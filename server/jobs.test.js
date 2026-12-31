@@ -126,6 +126,22 @@ test('写请求并发按账号隔离；当日上限跨任务累计，不重新�
   await until(()=>queue.get(a).status==='done' && queue.get(b).status==='paused');
   assert.deepEqual([...seen].sort(),['a','c']);assert.match(queue.get(b).message,/每日写入上限/);
 });
+test('翻页、检查各有每日上限，默认不限；到上限只挡住同一通道',async t=>{
+  const {db,queue}=setup(t);let n=0;
+  queue.register('sync',{kind:'read',lane:'sync',run:ctx=>ctx.pace('page')});
+  queue.register('scan',{kind:'read',run:ctx=>ctx.pace('detail')});
+  queue.register('op',{kind:'write',run:ctx=>ctx.pace('write')});
+  const run=async(type,status,count=3)=>{const {id}=queue.create({account:'test',type,targets:Array.from({length:count},()=>String(n++))});await until(()=>queue.get(id).status===status);return queue.get(id);};
+  await run('sync','done');await run('scan','done');
+  db.settings.set('readDetailDailyLimit',5);
+  const scan=await run('scan','paused');
+  assert.deepEqual([scan.done,scan.failed,scan.message,scan.resume_at],[2,0,'已达到每日检查上限',null]);
+  await run('sync','done');await run('op','done');
+  db.settings.set('readPageDailyLimit',7);
+  const sync=await run('sync','paused');
+  assert.deepEqual([sync.done,sync.message],[1,'已达到每日翻页上限']);
+  await run('op','done');
+});
 test('取消任务时在途请求仍锁住账号，真实结果返回后才解除',async t=>{
   const {queue}=setup(t),started=latch(),release=latch();
   queue.register('write',{kind:'write',async run(ctx){
