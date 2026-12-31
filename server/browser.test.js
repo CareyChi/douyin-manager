@@ -218,13 +218,13 @@ test('仅只读空响应重试，限流及验证不重试，断线回调只发�
     f.replies.push([''], ['{"status_code":0}']);
     assert.deepEqual(await s.request('POST', '/aweme/listcollection/', { body: { cursor: 0 } }), { status_code: 0 });
     assert.equal(f.requests.length, 2);
-    f.replies.push(['', { status: 429 }], ['<html>验证码中间页</html>', { headers: { 'Content-Type': 'text/html' } }], ['<html>维护中</html>', { headers: { 'Content-Type': 'text/html' } }]);
-    await assert.rejects(s.request('GET', '/user/profile/self/'), { kind: 'limited', status: 429 });
+    f.replies.push(['<style>a{}</style><p>访问\n太频繁</p>', { status: 429 }], ['<html>验证码中间页</html>', { headers: { 'Content-Type': 'text/html' } }], ['<html>维护中</html>', { headers: { 'Content-Type': 'text/html' } }]);
+    await assert.rejects(s.request('GET', '/user/profile/self/'), { kind: 'limited', status: 429, message: '请求受限：抖音返回 HTTP 429，原文：访问 太频繁' });
     await assert.rejects(s.request('GET', '/user/profile/self/'), { kind: 'captcha' });
-    await assert.rejects(s.request('GET', '/user/profile/self/'), { kind: 'limited' }, '普通网页不当成验证');
+    await assert.rejects(s.request('GET', '/user/profile/self/'), { kind: 'limited', message: /原文：维护中$/ }, '普通网页不当成验证');
     assert.equal(f.requests.length, 5);
     f.replies.push([''], [''], [''], ['']);
-    await assert.rejects(s.request('GET', '/user/following/list/'), { kind: 'limited' }, '连续空响应就是限流');
+    await assert.rejects(s.request('GET', '/user/following/list/'), { kind: 'limited', message: /连续 4 次返回空内容/ }, '连续空响应就是限流');
     f.replies.length = 0;
     f.socket.close(); await s.close();
     await assert.rejects(s.request('GET', '/user/profile/self/'), /已断开/);

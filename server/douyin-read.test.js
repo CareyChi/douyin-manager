@@ -31,6 +31,8 @@ test('资料和作品字段来源隔离，保留置顶及新作品时间；类�
     await assert.rejects(getSelf({request:async()=>({status_code:code})}),e=>e instanceof DouyinError && e.kind===kind);
   }
   await assert.rejects(getSelf({request:async()=>({status_code:1,status_msg:'需验证码'})}),{kind:'captcha'});
+  await assert.rejects(getSelf({request:async()=>({status_code:3009008,status_msg:'太快了'})}),{kind:'limited',message:'请求受限：抖音返回代码 3009008，原文：太快了'});
+  await assert.rejects(getSelf({request:async()=>{throw Object.assign(Error('请求受限：原文'),{kind:'limited'});}}),{kind:'limited',message:'请求受限：原文'});
   await assert.rejects(listWorks({request:async()=>({status_code:0,has_more:0})},{sec_uid:'x'}),{kind:'failed'});
   await assert.rejects(listWorks({request:async()=>({status_code:0,aweme_list:[]})},{sec_uid:'x'}),{kind:'failed'});
   // 非演示会话采用同一已实测分页参数，不依赖首屏特殊 source_type。

@@ -28,8 +28,8 @@ export async function requestChecked(session, method, path, params = {}) {
     if (err instanceof DouyinError) throw err;
     const http = Number(err?.status ?? err?.statusCode);
     const kind = Object.hasOwn(messages, err?.kind) ? err.kind : [429,444,502].includes(http) ? 'limited' : http === 401 ? 'login' : 'failed';
-    // 浏览器层的报错是固定文案，直接显示；其他异常可能带有请求内容，只给概括说明。
-    throw new DouyinError(kind, kind==='failed' && err?.kind==='failed' ? err.message : undefined);
+    // 浏览器层的报错是固定文案加抖音返回的原文，直接显示；其他异常可能带有请求内容，只给概括说明。
+    throw new DouyinError(kind, ['failed','limited'].includes(err?.kind) ? err.message : undefined);
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new DouyinError(writing?'unknown-write':'failed',writing?messages['unknown-write']:'平台响应格式无效');
   const reason=typeof data.status_msg==='string'?data.status_msg.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,200):'';
@@ -41,7 +41,7 @@ export async function requestChecked(session, method, path, params = {}) {
   if (data.status_code !== 0 && data.status_code !== '0') {
     const kind = codes.get(Number(data.status_code)) || 'failed';
     // 仅取平台明确返回的失败原因；不拼接原始响应或其他字段。
-    throw Object.assign(new DouyinError(kind, reason || (kind === 'failed' ? '平台未确认操作成功' : messages[kind])), {platformCode:Number(data.status_code)});
+    throw Object.assign(new DouyinError(kind, kind === 'limited' ? '请求受限：抖音返回代码 '+data.status_code+'，'+(reason?'原文：'+reason:'没有附带说明') : reason || (kind === 'failed' ? '平台未确认操作成功' : messages[kind])), {platformCode:Number(data.status_code)});
   }
   return data;
 }

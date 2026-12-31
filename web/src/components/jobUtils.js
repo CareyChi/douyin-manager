@@ -90,11 +90,14 @@ export function pauseReason(job, now, connected) {
   if (job.status !== 'paused') return null;
   const message = job.message ?? '';
   const cooling = isCooling(job, now);
+  // 受限说明里带有抖音的原文，不能再按其中的字词归类
+  const limited = message.startsWith('请求受限');
   // 冷却期间又需要验证或重新登录时，先说那件事
-  if (cooling && !/人工验证|验证码|登录|断开/.test(message)) {
+  if (cooling && (limited || !/人工验证|验证码|登录|断开/.test(message))) {
     const auto = job.resume_at > now;
     return { kind: 'cooldown', title: `冷却到 ${formatTime(job.cooldown_until)}`, detail: auto ? `${message}，到时自动继续` : '到时后可手动继续', cooling };
   }
+  if (limited) return { kind: 'limited', title: '操作受限', detail: message };
   if (/结果未知/.test(message)) return { kind: 'unknown', title: '有操作结果未知', detail: '请在抖音核对标记为“结果未知”的条目' };
   if (/人工验证|验证码/.test(message)) {
     const detail = connected ? '验证已完成，可以继续' : '在弹出的浏览器窗口中完成验证，完成后自动恢复连接';

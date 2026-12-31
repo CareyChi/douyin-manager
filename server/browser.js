@@ -19,6 +19,8 @@ function failure(message, kind = 'failed') {
   return Object.assign(new Error(message), { kind });
 }
 
+const original = text => text ? '原文：' + text : '没有附带说明';
+
 function unknownWrite(status) {
   const err = failure('写入结果未知，未自动重试，请先人工核对平台实际状态', 'unknown-write');
   if (status !== undefined) err.status = status;
@@ -256,7 +258,9 @@ async function inPage({ method, pathname, payload, probe, write }, overlayShown)
   try { response = await Promise.race([sending, blocked]); }
   catch (e) { if (write && overlayShown()) return { error: 'blocked-unknown' }; throw e; } finally { stop(); }
   if (response.error === 'captcha') { sending.catch(() => {}); abort.abort(); return response; }
-  if (!response.ok) return { status: response.status };
+  // 抖音返回的原文：去掉网页标签，只取开头一段给用户看。
+  const excerpt = s => s.replace(/<(script|style)[\s\S]*?<\/\1>|<[^>]*>/gi, ' ').replace(/[\s\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 200);
+  if (!response.ok) return { status: response.status, text: write ? '' : excerpt(await response.text().catch(() => '')) };
   const limit = 8 * 1024 * 1024;
   if (+response.headers.get('Content-Length') > limit) return { error: 'size' };
   let size = 0, text = '';
@@ -276,7 +280,7 @@ async function inPage({ method, pathname, payload, probe, write }, overlayShown)
     text += decoder.decode();
   }
   if (/text\/html/i.test(response.headers.get('Content-Type') || '') || /^\s*</.test(text)) {
-    return { error: 'html', verify: /captcha|verify|验证/i.test(text) };
+    return { error: 'html', verify: /captcha|verify|验证/i.test(text), text: excerpt(text) };
   }
   if (!text.trim()) return { empty: true };
   try { return { data: JSON.parse(text) }; } catch { return { error: 'json' }; }
@@ -404,14 +408,17 @@ export async function connect(account) {
           if (r.error === 'blocked-unknown') throw Object.assign(unknownWrite(), { cause: failure('需要人工验证', 'captcha') });
           if (write && (r.error || r.status || r.empty)) throw unknownWrite(r.status);
           if (r.error === 'html') {
-            if (!r.verify) throw failure('抖音返回了网页而不是数据，请稍后再试', 'limited');
+            if (!r.verify) throw failure('请求受限：抖音返回了网页而不是数据，' + original(r.text), 'limited');
             // 返回了验证页面但标签页上看不到，刷新后才有内容供用户处理。
             await channel.call('Page.reload', {}, sessionId).catch(() => {});
             throw failure('抖音要求人工验证，请在浏览器窗口中完成', 'captcha');
           }
           if (r.error) throw failure('抖音响应过大或不是有效 JSON');
-          if (r.status) throw Object.assign(failure('抖音请求失败（HTTP ' + r.status + '）',
-            r.status === 401 ? 'login' : [403, 429, 444, 502].includes(r.status) ? 'limited' : 'failed'), { status: r.status });
+          if (r.status) {
+            const limited = [403, 429, 444, 502].includes(r.status);
+            throw Object.assign(failure((limited ? '请求受限：' : '请求失败：') + '抖音返回 HTTP ' + r.status + '，' + original(r.text),
+              r.status === 401 ? 'login' : limited ? 'limited' : 'failed'), { status: r.status });
+          }
           if (!r.empty) {
             if (write) {
               const status = r.data?.status_code;
@@ -422,7 +429,7 @@ export async function connect(account) {
             return r.data;
           }
           // 实测关注列表被限流时返回 HTTP 200 和空内容，没有错误码。
-          if (i >= retries) throw failure('抖音连续返回空内容，可能已被限流', 'limited');
+          if (i >= retries) throw failure('请求受限：抖音连续 ' + (i + 1) + ' 次返回空内容（HTTP 200），没有说明原因', 'limited');
           await delay(1500);
         }
       },
