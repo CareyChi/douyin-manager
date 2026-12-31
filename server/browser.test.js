@@ -54,7 +54,7 @@ async function fixture(t) {
             document: { readyState: f.loading-- > 0 ? 'loading' : 'complete', querySelectorAll: () => f.overlay ? [{ offsetWidth: 380, offsetHeight: 384 }] : [] }, bdms: {},
             MutationObserver: class { constructor(fn) { f.mutate = fn; } observe() {} disconnect() {} },
             PerformanceObserver: class { constructor(fn) { f.receive = name => fn({ getEntries: () => [{ name, startTime: 1001 }] }); } observe() {} disconnect() {} },
-            performance: { now: () => 1000, getEntriesByType: () => f.unsigned-- > 0 ? [] : [{ name: 'https://www.douyin.com/x?a_bogus=1' }] },
+            performance: { now: () => 1000, getEntriesByType: () => f.unsigned-- > 0 ? [] : [{ name: f.signed ?? 'https://www.douyin.com/x?a_bogus=1' }] },
             fetch: async (route, options) => {
               requests.push({ route, options }); const reply = replies.shift();
               assert.ok(reply, '不能发出未预期的模拟请求');
@@ -208,6 +208,22 @@ test('无法确定写入结果时标记为未知，不伪装限流或重放；�
     await assert.rejects(s.request('POST', '/aweme/listcollection/'), { kind: 'limited', status: 502 });
     await assert.rejects(write(), e=>e.kind==='unknown-write'&&e.cause?.kind==='disconnected');
     assert.equal(f.replies.length, 0);
+  } finally { await s.close(); }
+});
+
+test('照网页自己的请求补齐公共参数，不带走签名、令牌和它的查询内容', async t => {
+  const f = await fixture(t), s = await connect({ mode: 'chrome' });
+  f.signed = 'https://www-hj.douyin.com/aweme/v1/web/a/?aid=1&browser_name=Chrome&screen_width=1463&webid=7&uifid=ab&sec_user_id=other&msToken=m&a_bogus=1';
+  try {
+    f.replies.push(['{"status_code":0}'], ['{"status_code":0}']);
+    await s.request('GET', '/user/profile/other/', { query: { sec_user_id: 'u' } });
+    await s.request('POST', '/commit/follow/user/', { body: { user_id: '1', type: 0 } });
+    const [read, write] = f.requests.map(r => new URL(r.route, 'https://www.douyin.com').searchParams);
+    for (const q of [read, write]) {
+      assert.deepEqual(['aid', 'browser_name', 'screen_width', 'webid', 'uifid'].map(k => q.getAll(k).join()), ['6383', 'Chrome', '1463', '7', 'ab']);
+      assert.equal(q.has('msToken') || q.has('a_bogus'), false);
+    }
+    assert.deepEqual([read.getAll('sec_user_id'), write.has('sec_user_id')], [['u'], false]);
   } finally { await s.close(); }
 });
 

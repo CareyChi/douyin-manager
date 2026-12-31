@@ -227,13 +227,24 @@ function validateWrite(type,p,targets) {
   if(type==='unfollow' && p.alts!=null && typeof p.alts!=='boolean') bad('取关小号选项无效');
   return type==='folder-create'?['new-folder']:targets;
 }
-async function checkIdentity(ctx,s) {
+// 登录凭据没变时，每 20 个目标才向抖音核对一次本人；取不到凭据的会话每次都核对。
+const verified=new WeakMap();
+async function checkIdentity(ctx,s,token) {
   const current=ctx.db.accounts.get(ctx.account);
   if(!current?.sec_uid) throw new DouyinError('login','本地账号尚未绑定');
   ctx.checkpoint();
+  const known=verified.get(ctx);
+  if(token!==undefined && known?.token===token && known.sec_uid===current.sec_uid && known.targets<20){known.targets++;return known;}
   const remote=await getSelf(s);ctx.checkpoint();
   if(remote.sec_uid!==current.sec_uid || current.uid && remote.uid!==current.uid) throw new DouyinError('login','当前登录身份已变化，未执行写入');
+  verified.set(ctx,{token,sec_uid:remote.sec_uid,targets:1});
   return remote;
+}
+// 读完目标资料后确认其间没有换过登录，否则关注状态可能是别的账号的。
+async function sameLogin(ctx,s,token) {
+  if(token===undefined) return checkIdentity(ctx,s);
+  if(await s.loginToken()!==token) throw new DouyinError('login','当前登录身份已变化，未执行写入');
+  ctx.checkpoint();
 }
 function recountFolder(db,a,f){
   if(f && db.folders.get(a,f)) db.raw.prepare("UPDATE folders SET count=(SELECT COUNT(*) FROM item_rel WHERE account_id=? AND kind='collect' AND folder_id=?) WHERE account_id=? AND id=?").run(a,f,a,f);
@@ -294,16 +305,16 @@ async function performWrite(ctx,type,key) {
     await ctx.waitWrite();
     expectLogin=await s.loginToken?.();
     if(person){
-      // 三个核验请求紧邻进行，不为身份核验添加节奏等待。
+      // 核验紧邻进行，不为身份核验添加节奏等待。
       // 两端必须都是任务账号，否则目标证据不可用。
-      await checkIdentity(ctx,s);
+      const self=await checkIdentity(ctx,s,expectLogin);
       let u, targetError;
       try {u=await getUser(s,key);ctx.checkpoint();}
       catch(e){
         if(!(e.kind==='notfound'&&e.platformCode===3170||e.kind==='banned'&&e.platformCode===9))throw e;
         targetError=e;
       }
-      const self=await checkIdentity(ctx,s);
+      await sameLogin(ctx,s,expectLogin);
       if(targetError&&type==='unfollow'){
         // 已封禁或注销的账号查不到资料，关系以本地关注列表为准，仍受白名单与互关保护。
         const uid=db.users.get(key)?.uid,relation=db.user_rel.get(a,'following',key);
@@ -347,7 +358,7 @@ async function performWrite(ctx,type,key) {
       applyReceipt(db,a,['following','follower'],key,()=>{db.users.put({sec_uid:key,uid:u.uid,nickname:u.nickname});db.user_rel.put({account_id:a,kind:'following',sec_uid:key,mutual:status===2,follow_status:status,follower_status:u.follower_status});if(db.user_rel.get(a,'follower',key))db.user_rel.put({account_id:a,kind:'follower',sec_uid:key,mutual:status===2,follow_status:status});});
       return finish(status===4?'已提交关注申请':'已关注');
     }
-    const self=await checkIdentity(ctx,s);
+    const self=await checkIdentity(ctx,s,expectLogin);
     if(type.startsWith('folder-')){
       const old=type==='folder-create'?null:db.folders.get(a,key);
       if(type!=='folder-create'&&!old)return skip('此账号的收藏夹已不存在，请先同步');

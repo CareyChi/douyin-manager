@@ -227,10 +227,22 @@ async function inPage({ method, pathname, payload, probe, write }, overlayShown)
   if (location.origin !== 'https://www.douyin.com') return { error: 'origin' };
   if (overlayShown()) return { error: 'captcha' };
   // 页面的安全脚本就绪前发出的请求没有签名，会被平台判为异常并使登录失效。
-  const signed = () => performance.getEntriesByType('resource').some(e => e.name.includes('a_bogus='));
+  const signed = () => performance.getEntriesByType('resource').map(e => e.name).filter(n => n.includes('a_bogus='));
   if (document.readyState !== 'complete' || typeof globalThis.bdms !== 'object' ||
-      !signed() && performance.now() < 8000) return { error: 'loading' };
+      !signed().length && performance.now() < 8000) return { error: 'loading' };
   if (probe) return { ready: true };
+  // 网页自己的请求都带有浏览器信息等公共参数，照它最近一次请求的取值补齐，不自己生成。
+  const sample = signed().map(n => new URL(n)).findLast(u => u.hostname.endsWith('.douyin.com') && u.searchParams.has('browser_name'));
+  if (sample) {
+    const target = new URL(pathname, location.origin);
+    for (const k of ['update_version_code', 'pc_libra_divert', 'support_h265', 'support_dash', 'cpu_core_num', 'cookie_enabled',
+      'screen_width', 'screen_height', 'browser_language', 'browser_platform', 'browser_name', 'browser_version', 'browser_online',
+      'engine_name', 'engine_version', 'os_name', 'os_version', 'device_memory', 'downlink', 'effective_type', 'round_trip_time',
+      'webid', 'uifid']) {
+      if (sample.searchParams.has(k) && !target.searchParams.has(k)) target.searchParams.set(k, sample.searchParams.get(k));
+    }
+    pathname = target.pathname + target.search;
+  }
   // 触发验证的请求已被平台拦下、没有执行，但页面会一直等到验证通过才返回，并自动重放原请求。
   // 看到弹层就取消并交给用户，取消信号会使重放失效。写入须确认本次响应已到达却仍未返回，才认定是被拦下。
   const abort = new AbortController(), started = performance.now(), own = new URL(pathname, location.origin);

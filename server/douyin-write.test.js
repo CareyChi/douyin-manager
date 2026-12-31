@@ -112,6 +112,21 @@ test('取关核验目标资料前后身份，切回原账号也不能采用其�
   assert.deepEqual(calls.map(c=>c[1]),['/user/profile/self/','/user/profile/other/','/user/profile/self/']);
   assert(world.following.has('demo-u-5'));
 });
+test('登录凭据没变时每 20 个目标核对一次本人；读资料期间换了登录就不写入',async t=>{
+  const {session,calls,run,world}=fixture(t);let token='甲';
+  session.loginToken=async()=>token;
+  const selfs=()=>calls.filter(c=>c[1]==='/user/profile/self/').length;
+  assert.equal((await run('unfollow','demo-u-5')).status,'done');
+  assert.deepEqual(calls.map(c=>c[1]),['/user/profile/self/','/user/profile/other/','/commit/follow/user/']);
+  for(let i=0;i<19;i++)await run('follow','demo-u-1');
+  assert.equal(selfs(),1);await run('follow','demo-u-1');assert.equal(selfs(),2);
+  token='乙';await run('follow','demo-u-1');assert.equal(selfs(),3,'凭据变了立即重新核对');
+  const raw=session.request;
+  session.request=async(m,p,args)=>{const r=await raw(m,p,args);if(p==='/user/profile/other/')token='丙';return r;};
+  await assert.rejects(run('follow','demo-u-5'),e=>e.kind==='login');assert(!world.following.has('demo-u-5'));
+  world.self.sec_uid='wrong-account';
+  await assert.rejects(run('follow','demo-u-5'),e=>e.kind==='login');assert.equal(selfs(),4);
+});
 test('目标封禁与注销仍可取关且受保护，本账号封禁暂停；明确已申请可取关',async t=>{
   const {ctx,world,session,calls,run}=fixture(t);
   const raw=session.request;
